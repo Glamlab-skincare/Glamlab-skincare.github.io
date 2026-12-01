@@ -2295,12 +2295,19 @@ function mySunscreens() {
  return scannedProducts.filter(p => p.sunscreen).map(p => p.name);
 }
 
+function holdNames(g) {
+ // תיקון 104: שמות הרכיבים שלא נותחו נשמרים על המוצר. ההחלטה אם הם רטינואיד לא כאן — השרת מתאים אותם לטבלה שלו.
+ const names = (g.known_unanalyzed || []).concat(g.not_analyzed || []).map(i => String((i && i.raw) || "").slice(0, 80)).filter(Boolean);
+ return names.filter((n, k) => names.indexOf(n) === k).slice(0, 40);
+}
+
 function productPcts() {
- return scannedProducts.filter(p => !p.sunscreen && ((p.ids || []).indexOf("ing_glycolic") !== -1 || (p.ids || []).indexOf("ing_salicylic") !== -1)).map(p => ({
+ return scannedProducts.filter(p => !p.sunscreen && ((p.ids || []).indexOf("ing_glycolic") !== -1 || (p.ids || []).indexOf("ing_salicylic") !== -1 || (p.hold || []).length)).map(p => ({
   name: p.name,
-  ids: p.ids.slice(),
+  ids: (p.ids || []).slice(),
   pct: p.pct || {},
-  pct_max: p.pct_max || {}
+  pct_max: p.pct_max || {},
+  hold: (p.hold || []).slice(0, 40)
  }));
 }
 
@@ -2852,6 +2859,7 @@ function renderLabelResult(d) {
    ids: ids,
    pct: pickPct(d.percents),
    pct_max: pickPct(d.percents_max),
+   hold: holdNames(g),
    sunscreen: isSun
   };
   lastLabelFile = null;
@@ -3071,7 +3079,8 @@ function mixProdPayload(p) {
   name: String(p.name || "").slice(0, 60),
   ids: (p.ids || []).slice(0, 40),
   pct: p.pct || {},
-  pct_max: p.pct_max || {}
+  pct_max: p.pct_max || {},
+  hold: (p.hold || []).slice(0, 40)
  };
 }
 
