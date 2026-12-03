@@ -1778,7 +1778,7 @@ function renderWeeklyCalendar(routine, prefix) {
  const spNote = strongProds.length ? ` זה חל גם על ${strongProds.map(n => "<bdi>" + escHtml(n) + "</bdi>").join(", ")}, כי יש ${strongProds.length > 1 ? "בהם" : "בו"} רכיב חזק.` : "";
  const stNote = hasStrong && tier.n ? `<div class="split-note">🔥 הרצף שלך: <b>${currentStreak} ימים</b>. רכיבים חזקים מוגבלים ל<b>${tier.text}</b>.${spNote}</div>` : "";
  return {
-  html: `<div class="week-heading">השגרה שלי היום</div><div class="layering-note">💡 סדר השלבים מייצג את סדר המריחה הנכון (מהמרקם הקל אל הכבד)</div>` + blkNote + stNote + sNote + rotNote + dupNote + `<div class="week-grid">${rows}</div>`,
+  html: `<div class="week-heading">השגרה שלי היום</div><div class="week-grid">${rows}</div><div class="mt-6"><div class="products-heading">למה השגרה בנויה ככה</div><div class="layering-note">💡 סדר השלבים מייצג את סדר המריחה הנכון (מהמרקם הקל אל הכבד)</div>` + blkNote + stNote + sNote + rotNote + dupNote + `</div>`,
   todayAmCount: todayAmCount,
   todayPmCount: todayPmCount
  };
@@ -2209,7 +2209,7 @@ function requestedIngredientNames() {
 }
 
 async function paintRoutine(res, resultEl, prefix, builtAtLabel) {
- const healthSlot = prefix === "build" ? document.getElementById("buildHealthNotes") : null;
+ const healthSlot = !resultEl.hidden && resultEl.closest("#panel-build") ? document.getElementById("buildHealthNotes") : null;
  if (healthSlot) healthSlot.innerHTML = "";
  if (!res || res.ok !== true) {
   const e = res && res.error || {};
@@ -2382,14 +2382,14 @@ function isCombinedMode() {
 
 async function applyCombinedMode() {
  const on = isCombinedMode();
- const b = document.getElementById("tabBtn-build"), o = document.getElementById("tabBtn-optimize");
- if (b) b.style.display = on ? "none" : "";
- if (o && o.firstChild && o.firstChild.nodeType === 3) o.firstChild.nodeValue = on ? "השגרה שלי" : "המוצרים שלי";
- const active = tabs.findIndex(t => t.btn.classList.contains("active"));
- if (on && active === 0) {
-  activateTab(1);
-  await renderOptResult();
- } else if (!on && active === 1 && b) {}
+ const b = document.getElementById("tabBtn-build");
+ if (b && b.firstChild && b.firstChild.nodeType === 3) b.firstChild.nodeValue = on ? "השגרה שלי" : "בניית שגרה";
+ const rec = document.getElementById("recommendationResult"), rr = document.getElementById("routineResult"), btn = document.getElementById("buildRoutineBtn");
+ const moved = on && !rec.parentElement.contains(rr);
+ if (on && moved) rec.after(rr); else if (!on && rec.parentElement.contains(rr)) btn.after(rr);
+ rec.hidden = on;
+ btn.style.display = on ? "none" : "";
+ if (moved) await renderOptResult();
  requestAnimationFrame(() => {
   const a = tabs.findIndex(t => t.btn.classList.contains("active"));
   if (a >= 0) positionTabLamp(a);
