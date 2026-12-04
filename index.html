@@ -2394,7 +2394,10 @@ function splitServerNotes(payload) {
  const amUnres = (payload.warnings || []).some(w => /^NO_MIX_UNRESOLVED:.*\(בוקר\)/.test(String(w)));
  const syn = n.filter(x => x.kind === "synergy"), rest = n.filter(x => x.kind !== "synergy");
  const timing = amUnres ? [] : rest.filter(x => x.kind === "timing"), other = amUnres ? rest : rest.filter(x => x.kind !== "timing");
- const home = amUnres ? other.map(one).join("") : "";
+ const home = "";
+ const unres = amUnres && other.length ? accItem(`רכיבים שעדיף להפריד (${other.length})`, other.map(one).join(""), {
+  sub: "כדאי לפצל אותם בין בוקר לערב, או בין ימים"
+ }) : "";
  let timingH = "";
  if (timing.length) timingH = accItem(`למה חלק מהרכיבים לא באותה שגרה (${timing.length})`, timing.map(one).join(""), {
   sub: "כבר חילקנו אותם בלוח בשבילך"
@@ -2402,6 +2405,7 @@ function splitServerNotes(payload) {
  return {
   home: home,
   timing: timingH,
+  unres: unres,
   products: amUnres ? "" : other.map(one).join(""),
   synergy: syn.map(one).join("")
  };
@@ -2714,7 +2718,7 @@ function routineExplainHTML(payload, routine, shown, cal, rem, notes, prefix) {
  if (cards) h += `<h3 class="rx-group">המוצרים שלך בשגרה</h3>` + cards;
  if (shown.length) h += `<h3 class="rx-group">הרכיבים בשגרה שלך</h3><p class="rx-sub">${gv("מקובצים לפי המטרות שסימנת. נגיעה ברכיב פותחת את ההסבר.", "מקובצים לפי המטרות שסימנת. נגיעה ברכיב פותחת את ההסבר.", "מקובצים לפי המטרות שנבחרו. נגיעה ברכיב פותחת את ההסבר.")}</p>` + ingredientsByGoalsHTML(shown, plc, exm, prefix);
  const tip = (SKIN_TYPE_NOTES[selectedSkinType] || {}).note;
- const acc = beforeYouStartHTML() + notes.timing + timeHorizonHTML(shown) + renderRemovedHTML(payload, rem.products) + (notes.synergy ? accItem("שילובים טובים מהשגרה שלך", notes.synergy) : "") + accItem("סדר השלבים ומה עוד חשוב לדעת", `${cal.whyHTML}${notes.products}${tip ? `<div class="split-note">${tip}</div>` : ""}`);
+ const acc = notes.unres + beforeYouStartHTML() + notes.timing + timeHorizonHTML(shown) + renderRemovedHTML(payload, rem.products) + (notes.synergy ? accItem("שילובים טובים מהשגרה שלך", notes.synergy) : "") + accItem("סדר השלבים ומה עוד חשוב לדעת", `${cal.whyHTML}${notes.products}${tip ? `<div class="split-note">${tip}</div>` : ""}`);
  h += `<h3 class="rx-group">עוד הסברים</h3><div class="rx-acc">${acc.replace(/name="rx-acc"/g, `name="rx-acc-${prefix}"`)}</div>`;
  return h;
 }
@@ -3900,18 +3904,13 @@ document.getElementById("mixFab").addEventListener("click", openMix);
 
 (() => {
  const fab = document.getElementById("mixFab");
- let lastY = window.scrollY, ticking = false;
+ let lastY = window.scrollY;
  window.addEventListener("scroll", () => {
-  if (ticking) return;
-  ticking = true;
-  requestAnimationFrame(() => {
-   const y = window.scrollY, dy = y - lastY;
-   if (Math.abs(dy) > 6) {
-    fab.classList.toggle("fab-away", dy > 0 && y > 160);
-    lastY = y;
-   }
-   ticking = false;
-  });
+  const y = window.scrollY, dy = y - lastY;
+  if (Math.abs(dy) > 6) {
+   fab.classList.toggle("fab-away", dy > 0 && y > 160);
+   lastY = y;
+  }
  }, {
   passive: true
  });
