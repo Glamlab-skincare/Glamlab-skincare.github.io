@@ -3,7 +3,7 @@
  * מה הוא עושה:
  *   1. שומר במכשיר את "קליפת" האפליקציה — index.html, manifest ואייקונים — כדי שהיא
  *      תיפתח מהר, וגם בלי קליטה (השגרה השמורה בטלפון מוצגת; שאלות לשרת יחכו לקליטה).
- *   2. שומר גופנים ועיצוב מ-Google Fonts ו-cdnjs, כדי שהמראה לא יישבר בלי קליטה.
+ *   2. שומר מראש את הגופנים (fonts/), כדי שהמראה לא יישבר בלי קליטה.
  *
  * מה הוא **לא** עושה, בכוונה:
  *   ⚠️ לא נוגע בבקשות לשרת (POST ל-script.google.com) — כל תשובה של המנוע תמיד טרייה.
@@ -16,11 +16,15 @@
  *   ⚠️ השרת שולח רק {kind} — בלי שם ובלי שום מידע אישי (הכרעה 3 ב-arch-04).
  *   ⚠️ השם והלשון נקראים מהטלפון עצמו (IndexedDB 'glamlab-sw'), והנוסח מורכב כאן.
  *   ⚠️ הנוסחים כאן זמניים לניסוי; בשלב 2ג הם עוברים לקטלוג המיקרו-קופי (פער פתוח).
+ *
+ * 05.12.2026 · הגופנים ו-Tailwind מתארחים אצלנו: הגופנים נכנסו לשמירה מראש, והשרתים
+ *   החיצוניים (Google Fonts, cdnjs) ירדו. גרסה v3 מוחקת את המטמון הישן שלהם.
  */
-const CACHE_VERSION = 'glamlab-v2';
+const CACHE_VERSION = 'glamlab-v3';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png',
-               './icon-maskable-192.png', './icon-maskable-512.png', './apple-touch-icon.png', './favicon-32.png'];
-const STATIC_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com', 'cdnjs.cloudflare.com'];
+               './icon-maskable-192.png', './icon-maskable-512.png', './apple-touch-icon.png', './favicon-32.png',
+               './fonts/rubik-hebrew.woff2', './fonts/rubik-latin.woff2', './fonts/rubik-latin-ext.woff2',
+               './fonts/frank-ruhl-libre-hebrew.woff2', './fonts/frank-ruhl-libre-latin.woff2', './fonts/frank-ruhl-libre-latin-ext.woff2'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE_VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -49,13 +53,12 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // קבצים של האפליקציה (אותו אתר) וגופנים/עיצוב מוכרים: מהמטמון מיד, ומתעדכן ברקע
-  const sameOrigin = url.origin === self.location.origin;
-  if (sameOrigin || STATIC_HOSTS.includes(url.hostname)) {
+  // קבצים של האפליקציה (אותו אתר, כולל הגופנים): מהמטמון מיד, ומתעדכן ברקע
+  if (url.origin === self.location.origin) {
     e.respondWith(
       caches.open(CACHE_VERSION).then((c) =>
         c.match(req).then((hit) => {
-          const net = fetch(req).then((res) => { if (res && (res.ok || res.type === 'opaque')) c.put(req, res.clone()); return res; })
+          const net = fetch(req).then((res) => { if (res && res.ok) c.put(req, res.clone()); return res; })
                                 .catch(() => hit);
           return hit || net;
         })
