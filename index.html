@@ -909,10 +909,17 @@ function dateOnly(d) {
 
 const TODAY = new Date, TODAY_MID = dateOnly(TODAY);
 
-const TODAY_KEY = TODAY.toISOString().slice(0, 10), TODAY_INDEX = TODAY.getDay();
+// התאריך לפי השעון של המכשיר, לא לפי UTC
+function localDateKey(d) {
+ return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+// היום החדש מתחיל ב-04:00. מוגדר כאן כי הטיפ, מד האנרגיה ו"רגע לעצמי" קוראים לו כבר בטעינה
+const RT_NIGHT_END = 4 * 60;
 
 function dayOfYear(d) {
- return Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5);
+ // לפי תאריך לוח, כדי ששעון קיץ לא יזיז את היום בין חצות לאחת
+ return Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 0)) / 864e5);
 }
 
 function isSpfActiveHour() {
@@ -948,6 +955,10 @@ var routineTimes = {
  am: "",
  pm: ""
 };
+
+try {
+ Object.assign(routineTimes, JSON.parse(localStorage.getItem("glamlab_routine_times") || "{}"));
+} catch (e) {}
 
 async function loadRoutineTimes() {
  try {
@@ -1252,11 +1263,11 @@ async function remindSyncTimes() {
 
 const GLOW_TIPS = [ "חומצה היאלורונית עובדת הכי טוב על עור לח - מרססות מים לפני שמורחים", "לא לשכוח קרם הגנה גם בחורף - קרינת UVA חודרת דרך עננים", "מורחות מהמרקם הקליל לכבד - סרומים לפני קרמים", "ברטינול ו-BHA שכבה דקה מספיקה - פחות זה יותר", "לילה אחד בשבוע רק לחות בסיסית - גם לעור מגיע מנוחה", "אחסנו ויטמין C רחוק מאור שמש כדי שלא יתחמצן" ];
 
-document.getElementById("dailyTipText").textContent = GLOW_TIPS[dayOfYear(TODAY) % GLOW_TIPS.length];
+document.getElementById("dailyTipText").textContent = GLOW_TIPS[dayOfYear(routineDay()) % GLOW_TIPS.length];
 
 const CHEER_MESSAGES = [ "עור טוב נבנה בצעדים קטנים. היום עוד צעד.", "התמדה עדיפה על שלמות. גם שגרה קצרה נחשבת.", "העור מתחדש כל הזמן, וכל יום הוא הזדמנות חדשה.", "שגרה קבועה היא מתנה קטנה שנותנים לעצמנו כל יום.", "תוצאות לוקחות זמן. מה שעושים היום ייראה בעוד כמה שבועות.", "גם ערב של לחות בלבד הוא צעד נכון.", "יום חדש, עור רגוע. שומרים על הפשוט." ];
 
-document.getElementById("dailyCheerText").textContent = CHEER_MESSAGES[dayOfYear(TODAY) % CHEER_MESSAGES.length];
+document.getElementById("dailyCheerText").textContent = CHEER_MESSAGES[dayOfYear(routineDay()) % CHEER_MESSAGES.length];
 
 function dayKey(d) {
  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -1312,16 +1323,16 @@ const energyGauge = (() => {
  }
  function save(r) {
   const s = store(), keep = {};
-  s[dayKey(new Date)] = r;
+  s[dayKey(routineDay())] = r;
   Object.keys(s).sort().slice(-30).forEach(k => keep[k] = s[k]);
   writeLocalJSON("glamlab_energy", keep);
   drawWeek();
  }
- // מעקב שבועי: ראשון עד שבת, מתאפס במוצאי שבת בחצות.
+ // מעקב שבועי: ראשון עד שבת, מתאפס ביום ראשון כשמתחיל יום חדש (04:00).
  function drawWeek() {
   const el = document.getElementById("energyWeek");
   if (!el) return;
-  const s = store(), now = new Date, todayIdx = now.getDay(), said = [];
+  const s = store(), now = routineDay(), todayIdx = now.getDay(), said = [];
   el.innerHTML = WEEK_LETTERS.map((l, i) => {
    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - todayIdx + i);
    const v = i <= todayIdx ? Math.round(Number(s[dayKey(d)])) : 0, has = v >= 1 && v <= 5;
@@ -1376,7 +1387,7 @@ const energyGauge = (() => {
   val = Math.min(5, Math.max(1, Math.round(val) + (up ? 1 : -1)));
   snap();
  });
- const today = store()[dayKey(new Date)];
+ const today = store()[dayKey(routineDay())];
  if (today) val = today;
  draw(val, !!today);
  drawWeek();
@@ -1392,7 +1403,7 @@ let selfCareEditing = false;
 function selfCareState() {
  const s = readLocalJSON("glamlab_selfcare", {});
  const chosen = Array.isArray(s.chosen) && s.chosen.length ? s.chosen.filter(k => SELF_CARE_OPTIONS.some(o => o.key === k)).slice(0, 5) : SELF_CARE_DEFAULT.slice();
- const today = dayKey(new Date);
+ const today = dayKey(routineDay());
  const steps = Math.min(20000, Math.max(2000, Math.round((Number(s.steps) || 8000) / 1000) * 1000));
  const waterL = Math.min(4, Math.max(1, Math.round((Number(s.waterL) || 2) * 2) / 2));
  const workoutDays = Array.isArray(s.workoutDays) ? s.workoutDays.filter(d => d >= 0 && d <= 6) : [];
@@ -1406,7 +1417,7 @@ function selfCareText(k, s) {
 }
 
 function selfCareToday(s) {
- const wd = (new Date).getDay();
+ const wd = routineDay().getDay();
  return s.chosen.filter(k => k !== "workout" || !s.workoutDays.length || s.workoutDays.includes(wd));
 }
 
@@ -1470,21 +1481,23 @@ renderSelfCare();
 
 let currentStreak = 1;
 
+// הרצף סופר ימים בלבד. סיום שגרה לא מקדם אותו, כי הוא קובע כמה ערבים נפתחים לרכיבים חזקים
 async function initStreak() {
  let count = 1;
+ let last = null;
  try {
   const r = await window.storage.get("glamlab_streak", false);
   if (r && r.value) {
    const d = JSON.parse(r.value);
-   const diff = Math.round((TODAY_MID - dateOnly(new Date(d.lastDate))) / 864e5);
-   if (diff === 0) count = d.count || 1; else if (diff === 1) count = (d.count || 1) + 1; else count = 1;
+   const diff = Math.round((dateOnly(routineDay()) - dateOnly(new Date(d.lastDate))) / 864e5);
+   if (diff <= 0) count = d.count || 1, last = d.lastDate; else if (diff === 1) count = (d.count || 1) + 1; else count = 1;
   }
  } catch (e) {
   count = 1;
  }
  try {
   await window.storage.set("glamlab_streak", JSON.stringify({
-   lastDate: TODAY_KEY,
+   lastDate: last || routineDayKey(),
    count: count
   }), false);
  } catch (e) {}
@@ -1493,14 +1506,6 @@ async function initStreak() {
 }
 
 initStreak();
-
-function pulseStreakBadge() {
- const el = document.getElementById("streakBadge");
- if (!el) return;
- el.classList.remove("pulse");
- void el.offsetWidth;
- el.classList.add("pulse");
-}
 
 function showToast(text) {
  const el = document.createElement("div");
@@ -1536,19 +1541,6 @@ function celebrateSection(period) {
  document.getElementById("celebrationText").textContent = `${label} הושלמה! העור שלך מודה לך`;
  document.getElementById("celebrationOverlay").hidden = false;
  triggerConfettiBurst();
- bumpStreakOnCompletion();
-}
-
-async function bumpStreakOnCompletion() {
- currentStreak += 1;
- setStreakDisplay(currentStreak);
- pulseStreakBadge();
- try {
-  await window.storage.set("glamlab_streak", JSON.stringify({
-   lastDate: TODAY_KEY,
-   count: currentStreak
-  }), false);
- } catch (e) {}
 }
 
 document.getElementById("celebrationCloseBtn").addEventListener("click", () => {
@@ -2005,20 +1997,23 @@ function renderWeeklyCalendar(routine, prefix) {
  const allowed = computeAllowedDaysMap(routine, currentStreak);
  const plan = productPlan(routine);
  const sunNames = mySunscreens(routine);
+ // כל המסך לפי יום השגרה: רשימה, כותרת ורצועת השבוע
+ const day = routineDay(), dayIdx = day.getDay();
+ const eveningItems = idx => filterByRotation(filterByAllowedDays(ev.solo.concat(idx % 2 === 0 ? ev.dayA : ev.dayB), idx, allowed), idx, routine.rotation);
  let todayAmCount = 0, todayPmCount = 0;
  let patchDone = false;
- const ORDER = [ 0, 1, 2, 3, 4, 5, 6 ].map(k => (TODAY_INDEX + k) % 7);
+ const ORDER = [ 0, 1, 2, 3, 4, 5, 6 ].map(k => (dayIdx + k) % 7);
  let todayAmSteps = [], todayPmSteps = [];
  const daySig = [];
  const cards = ORDER.map(idx => {
   const dayName = DAYS[idx];
   const isA = idx % 2 === 0;
   const amItems = filterByAllowedDays(m.solo.concat(isA ? m.dayA : m.dayB), idx, allowed);
-  const pmItems = filterByRotation(filterByAllowedDays(ev.solo.concat(isA ? ev.dayA : ev.dayB), idx, allowed), idx, routine.rotation);
+  const pmItems = eveningItems(idx);
   const wantsPatch = userExperience === "beginner" && !patchDone && pmItems.length > 0;
   if (wantsPatch) patchDone = true;
   const amSteps = buildDaySteps("morning", amItems, false, productOnFn("morning", idx, plan, allowed, routine), sunNames), pmSteps = buildDaySteps("evening", pmItems, wantsPatch, productOnFn("evening", idx, plan, allowed, routine));
-  const isToday = idx === TODAY_INDEX;
+  const isToday = idx === dayIdx;
   daySig.push(amSteps.map(s => s.key).join(",") + "|" + pmSteps.map(s => s.key).join(","));
   if (isToday) {
    todayAmCount = amSteps.length;
@@ -2032,7 +2027,7 @@ function renderWeeklyCalendar(routine, prefix) {
     prefix: prefix,
     period: period
    })}</div>`;
-   return `<div class="day-card today-card" data-rt="${prefix}" data-am="${amSteps.length}" data-pm="${pmSteps.length}" data-rt-default="${open}"><div class="today-head"><div><div class="today-hello">${todayGreeting()}</div><div class="today-date">יום ${dayName} · ${TODAY.toLocaleDateString("he-IL", {
+   return `<div class="day-card today-card" data-rt="${prefix}" data-am="${amSteps.length}" data-pm="${pmSteps.length}" data-rt-default="${open}" data-rt-night="${routineDayKey()}"><div class="today-head"><div><div class="today-hello">${todayGreeting()}</div><div class="today-date">יום ${dayName} · ${day.toLocaleDateString("he-IL", {
     day: "numeric",
     month: "long"
    })}</div></div><div class="today-streak">${todayStreakHTML(currentStreak)}</div></div>` + `<div class="rt-tabs" role="tablist" aria-label="בוקר או ערב">${tab("morning", "בוקר", ICONS.sun, amSteps.length)}${tab("evening", "ערב", ICONS.moon, pmSteps.length)}</div>` + `<div class="rt-panes">${pane("morning", amSteps)}${pane("evening", pmSteps)}</div>` + `<div class="progress-wrap"><div class="progress-track"><div class="progress-fill" id="${prefix}-progressFill"></div></div><span class="progress-label" id="${prefix}-progressLabel"></span></div>` + `<p class="rt-next"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span data-rt-next>${escHtml(routineNextText())}</span></p>` + `<div class="rt-foot"><button type="button" class="help-link" data-why-link>למה השגרה בנויה ככה</button></div></div>`;
@@ -2099,9 +2094,8 @@ function routineWindow() {
  };
 }
 
-// אחרי חצות עדיין ערב: עד שעת הבוקר שנבחרה בפרופיל, ואם לא נבחרה, עד 04:00.
-// התאריך עצמו (רצף, צ'קליסט, כותרת) מתחלף בחצות, כרגיל.
-const RT_NIGHT_END = 4 * 60;
+// יום השגרה מתחלף ב-04:00 (או בשעת הבוקר מהפרופיל, אם היא מוקדמת יותר), לא בחצות.
+// עד אז הרשימה, הסימונים, הכותרת והרצף שייכים לערב של אתמול. מאותה שעה: יום חדש ונקי.
 
 function rtNowMinutes() {
  const d = new Date;
@@ -2109,8 +2103,55 @@ function rtNowMinutes() {
 }
 
 function rtDawn(w) {
- const dawn = w.am != null ? w.am : RT_NIGHT_END;
+ const dawn = w.am != null ? Math.min(w.am, RT_NIGHT_END) : RT_NIGHT_END;
  return dawn < w.pm ? dawn : 0;
+}
+
+function routineDay() {
+ const d = new Date;
+ if (rtNowMinutes() < rtDawn(routineWindow())) d.setDate(d.getDate() - 1);
+ return d;
+}
+
+function routineDayKey() {
+ return localDateKey(routineDay());
+}
+
+// בוקר וערב של אותו יום נשמרים בנפרד, כי יש שלבים עם אותו שם בשניהם
+function checklistKey(prefix, period) {
+ return `glamlab_checklist_${routineDayKey()}_${prefix}_${period}`;
+}
+
+function checklistKeys(prefix) {
+ return [ "morning", "evening" ].map(p => checklistKey(prefix, p)).join();
+}
+
+// טעינה מחדש לא קוטעת הקלדה או שאלון, ולא רצה בלי רשת. תוצאת סריקה נשמרת וחוזרת אחרי טעינה
+function canReload() {
+ const a = document.activeElement, ob = document.getElementById("onboardingOverlay");
+ if (!navigator.onLine || a && /^(INPUT|TEXTAREA)$/.test(a.tagName)) return false;
+ if (ob && ob.style.display === "flex") return false;
+ // ב-Apps Script הדף בתוך מסגרת, ושם לא טוענים מחדש
+ return location.origin === ENGINE_API_ORIGIN_;
+}
+
+// שגרה שנבנתה לערב אחר (דף שנשאר פתוח) נטענת מחדש, פעם אחת לכל יום
+function syncRoutineDay() {
+ const day = routineDayKey(), cards = Array.from(document.querySelectorAll("[data-rt]"));
+ if (cards.some(c => c.dataset.rtNight !== day) && canReload()) {
+  let done = null;
+  try {
+   done = sessionStorage.getItem("glamlab_day_reload");
+   sessionStorage.setItem("glamlab_day_reload", day);
+  } catch (e) {
+   done = day;
+  }
+  if (done !== day) {
+   location.reload();
+   return;
+  }
+ }
+ cards.forEach(card => applyChecklist(card, card.dataset.rt, +card.dataset.am || 0, +card.dataset.pm || 0));
 }
 
 function routineTabDefault() {
@@ -2121,8 +2162,7 @@ function routineTabDefault() {
 function routineNextText() {
  const w = routineWindow(), when = rtNowMinutes() < rtDawn(w) ? "" : "מחר ";
  if (routineTabDefault() === "morning") return `שגרת הערב תיפתח כאן ב-${rtClock(w.pm)}, ${w.pmFromProfile ? "לפי השעה שנבחרה בפרופיל" : "לפי השעה ביום"}. אפשר לראות אותה כבר עכשיו בלשונית "ערב".`;
- if (w.am != null) return `שגרת הבוקר תיפתח כאן ${when}ב-${rtClock(w.am)}, לפי השעה שנבחרה בפרופיל. אפשר לראות אותה כבר עכשיו בלשונית "בוקר".`;
- return `שגרת הבוקר תיפתח כאן ${when ? "מחר בבוקר" : "בבוקר"}, לפי השעה ביום. אפשר לראות אותה כבר עכשיו בלשונית "בוקר".`;
+ return `שגרת בוקר חדשה ונקייה תיפתח כאן ${when}ב-${rtClock(rtDawn(w))}.`;
 }
 
 function setRoutineTab(card, period, focus) {
@@ -2142,6 +2182,7 @@ function setRoutineTab(card, period, focus) {
 }
 
 function refreshRoutineTabs() {
+ syncRoutineDay();
  document.querySelectorAll("[data-rt]").forEach(card => {
   const d = routineTabDefault();
   if (card.dataset.rtDefault !== d) {
@@ -2240,31 +2281,49 @@ function updateProgress(prefix, amCount, pmCount, silent) {
  }
  state.morning = amDone;
  state.evening = pmDone;
- const names = rows.filter(r => r.classList.contains("completed")).map(r => r.dataset.item);
+}
+
+function saveChecklist(prefix, period) {
+ const names = Array.from(document.querySelectorAll(`.step-row.interactive[data-prefix="${prefix}"][data-period="${period}"].completed`)).map(r => r.dataset.item);
  try {
-  window.storage.set(`glamlab_checklist_${TODAY_KEY}_${prefix}`, JSON.stringify(names), false);
+  window.storage.set(checklistKey(prefix, period), JSON.stringify(names), false);
  } catch (e) {}
 }
 
+// מסמן על המסך את מה שנשמר ליום הנוכחי. רץ שוב רק כשהיום התחלף
+async function applyChecklist(card, prefix, amCount, pmCount) {
+ const periods = [ "morning", "evening" ], keys = periods.map(p => checklistKey(prefix, p));
+ if (card.dataset.rtKeys === checklistKeys(prefix)) return;
+ card.dataset.rtKeys = checklistKeys(prefix);
+ for (let i = 0; i < periods.length; i++) {
+  let saved = [];
+  try {
+   const r = await window.storage.get(keys[i], false);
+   if (r && r.value) saved = JSON.parse(r.value);
+  } catch (e) {}
+  card.querySelectorAll(`.step-row.interactive[data-period="${periods[i]}"]`).forEach(row => {
+   const on = saved.includes(row.dataset.item);
+   row.classList.toggle("completed", on);
+   row.setAttribute("aria-checked", on ? "true" : "false");
+  });
+ }
+ updateProgress(prefix, amCount, pmCount, true);
+}
+
 function toggleStepRow(row, prefix, amCount, pmCount) {
+ const card = row.closest("[data-rt]");
+ // היום התחלף מאז הציור: קודם מעדכנים את המסך, כדי לא להעתיק סימונים של אתמול
+ if (card && card.dataset.rtKeys !== checklistKeys(prefix)) return syncRoutineDay();
  const now = !row.classList.contains("completed");
  row.classList.toggle("completed", now);
  row.setAttribute("aria-checked", now ? "true" : "false");
+ saveChecklist(prefix, row.dataset.period);
  updateProgress(prefix, amCount, pmCount, false);
 }
 
 async function initChecklistForToday(prefix, amCount, pmCount) {
- let saved = [];
- try {
-  const r = await window.storage.get(`glamlab_checklist_${TODAY_KEY}_${prefix}`, false);
-  if (r && r.value) saved = JSON.parse(r.value);
- } catch (e) {}
  const rows = document.querySelectorAll(`.step-row.interactive[data-prefix="${prefix}"]`);
  rows.forEach(row => {
-  if (saved.includes(row.dataset.item)) {
-   row.classList.add("completed");
-   row.setAttribute("aria-checked", "true");
-  }
   row.addEventListener("click", () => toggleStepRow(row, prefix, amCount, pmCount));
   row.addEventListener("keydown", e => {
    if (e.key === "Enter" || e.key === " ") {
@@ -2273,7 +2332,8 @@ async function initChecklistForToday(prefix, amCount, pmCount) {
    }
   });
  });
- updateProgress(prefix, amCount, pmCount, true);
+ const card = rows.length && rows[0].closest("[data-rt]");
+ if (card) await applyChecklist(card, prefix, amCount, pmCount); else updateProgress(prefix, amCount, pmCount, true);
 }
 
 function whyForYou(goals) {
@@ -4013,7 +4073,7 @@ document.getElementById("simulateStreakBtn").addEventListener("click", async () 
  currentStreak = 7;
  try {
   await window.storage.set("glamlab_streak", JSON.stringify({
-   lastDate: TODAY_KEY,
+   lastDate: routineDayKey(),
    count: 7
   }), false);
  } catch (e) {}
