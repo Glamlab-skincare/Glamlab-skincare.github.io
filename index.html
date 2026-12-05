@@ -1782,11 +1782,19 @@ function blockedNamesFromServer(payload) {
  return out;
 }
 
+function serverName(n) {
+ return String(n || "").replace(/[<>"'`\u0000-\u001f]/g, "").trim().slice(0, 60) || "המוצר";
+}
+
+function isBlockedProduct(p, routine) {
+ return (p.ids || []).some(id => routine.blocked && id in routine.blocked) || !!(routine.blockedNames && serverName(p.name) in routine.blockedNames);
+}
+
 function blockedProducts(routine) {
  const b = routine.blocked || {}, bn = routine.blockedNames || {};
- return scannedProducts.filter(p => !p.sunscreen).map(p => p.name in bn ? {
+ return scannedProducts.map(p => serverName(p.name) in bn ? {
   name: p.name,
-  text: bn[p.name],
+  text: bn[serverName(p.name)],
   why: []
  } : {
   name: p.name,
@@ -1828,7 +1836,7 @@ function productPlan(routine) {
  scannedProducts.filter(p => !p.sunscreen).forEach(p => {
   const ids = (p.ids || []).filter(id => am.has(id) || pm.has(id));
   const pmOnly = ids.some(id => pm.has(id) && !am.has(id)), amOnly = ids.some(id => am.has(id) && !pm.has(id));
-  const blocked = (p.ids || []).some(id => routine.blocked && id in routine.blocked) || !!(routine.blockedNames && p.name in routine.blockedNames);
+  const blocked = isBlockedProduct(p, routine);
   plan[p.name] = {
    ids: ids,
    blocked: blocked,
@@ -1858,10 +1866,10 @@ function productOnFn(period, idx, plan, allowed, routine) {
 
 function productsWithStrong(routine) {
  const strongIds = routine.evening.solo.filter(i => STRONG_ACTIVES.includes(i.name)).map(i => i.id);
- return scannedProducts.filter(p => !p.sunscreen && (p.ids || []).some(id => strongIds.indexOf(id) !== -1)).map(p => p.name);
+ return scannedProducts.filter(p => !p.sunscreen && !isBlockedProduct(p, routine) && (p.ids || []).some(id => strongIds.indexOf(id) !== -1)).map(p => p.name);
 }
 
-function buildDaySteps(period, actives, withPatchTest, productOn) {
+function buildDaySteps(period, actives, withPatchTest, productOn, sunNames) {
  const steps = [];
  if (withPatchTest) steps.push({
   key: "PatchTest",
@@ -1909,7 +1917,7 @@ function buildDaySteps(period, actives, withPatchTest, productOn) {
   ...FIXED_STEPS.moisturizer
  });
  if (period === "morning") {
-  const sp = mySunscreens();
+  const sp = sunNames || [];
   steps.push(sp.length ? {
    ...FIXED_STEPS.sunscreen,
    he: "קרם הגנה (חובה)",
@@ -1996,6 +2004,7 @@ function renderWeeklyCalendar(routine, prefix) {
  const hasStrong = [ ...ev.solo, ...ev.dayA, ...ev.dayB ].some(i => STRONG_ACTIVES.includes(i.name));
  const allowed = computeAllowedDaysMap(routine, currentStreak);
  const plan = productPlan(routine);
+ const sunNames = mySunscreens(routine);
  let todayAmCount = 0, todayPmCount = 0;
  let patchDone = false;
  const ORDER = [ 0, 1, 2, 3, 4, 5, 6 ].map(k => (TODAY_INDEX + k) % 7);
@@ -2008,7 +2017,7 @@ function renderWeeklyCalendar(routine, prefix) {
   const pmItems = filterByRotation(filterByAllowedDays(ev.solo.concat(isA ? ev.dayA : ev.dayB), idx, allowed), idx, routine.rotation);
   const wantsPatch = userExperience === "beginner" && !patchDone && pmItems.length > 0;
   if (wantsPatch) patchDone = true;
-  const amSteps = buildDaySteps("morning", amItems, false, productOnFn("morning", idx, plan, allowed, routine)), pmSteps = buildDaySteps("evening", pmItems, wantsPatch, productOnFn("evening", idx, plan, allowed, routine));
+  const amSteps = buildDaySteps("morning", amItems, false, productOnFn("morning", idx, plan, allowed, routine), sunNames), pmSteps = buildDaySteps("evening", pmItems, wantsPatch, productOnFn("evening", idx, plan, allowed, routine));
   const isToday = idx === TODAY_INDEX;
   daySig.push(amSteps.map(s => s.key).join(",") + "|" + pmSteps.map(s => s.key).join(","));
   if (isToday) {
@@ -2442,6 +2451,44 @@ function splitServerNotes(payload) {
  };
 }
 
+// קרם הגנה לא "מחזיק" חומצה בשגרה. אם כל שאר המוצרים עם החומצה נחסמו, שואלים את המנוע שוב
+// בלי החומצה ברשומת קרם ההגנה, כדי שהמנוע עצמו יבנה את הערבים בלעדיה
+async function requestRoutine(ingredients) {
+ const ask = products => apiCall("routine", "generate", {
+  ingredients: ingredients,
+  health: buildHealthPayload(),
+  product_groups: productGroups(),
+  products: products,
+  options: {
+   profile: buildEngineProfile()
+  }
+ });
+ const first = await ask(productPcts());
+ if (!first || first.ok !== true || !first.data) return first;
+ const acids = orphanAcids(first.data);
+ if (!acids.length) return first;
+ const second = await ask(productPcts(acids));
+ if (!second || second.ok !== true || !second.data) return second;
+ keepSunscreenResults(first.data, second.data, acids);
+ return second;
+}
+
+function orphanAcids(payload) {
+ const bn = blockedNamesFromServer(payload), inRoutine = (payload.am || []).concat(payload.pm || []).map(e => e.id);
+ return [ "ing_glycolic", "ing_salicylic" ].filter(id => {
+  const ps = scannedProducts.filter(p => (p.ids || []).indexOf(id) !== -1), use = ps.filter(p => !p.sunscreen);
+  return inRoutine.indexOf(id) !== -1 && use.length > 0 && use.length < ps.length && use.every(p => serverName(p.name) in bn);
+ });
+}
+
+// מה שנאמר על קרמי ההגנה בתשובה הראשונה נשמר. הוצאת החומצה לפי אחוז לא חוסמת קרם הגנה שהמנוע התיר
+function keepSunscreenResults(first, second, acids) {
+ const join = (a, b, key) => (b || []).concat((a || []).filter(x => !(b || []).some(y => key(y) === key(x))));
+ second.blocked_products = join(first.blocked_products, second.blocked_products, x => x.name + "|" + x.reason);
+ second.healthNotices = join(first.healthNotices, second.healthNotices, x => x);
+ if (second.removed) second.removed.items = (second.removed.items || []).filter(it => !(it && acids.indexOf(it.id) !== -1 && /^PREGNANCY_(GLYCOLIC|SALICYLIC)_PCT$/.test(it.reason)));
+}
+
 async function renderOptResult() {
  const names = Array.from(document.querySelectorAll(".ing-input:checked")).map(el => el.value);
  if (isCombinedMode()) requestedIngredientNames().forEach(n => {
@@ -2458,15 +2505,7 @@ async function renderOptResult() {
  resultEl.innerHTML = `<div class="empty-hint"><span class="spinner"></span> בונה...</div>`;
  let res;
  try {
-  res = await apiCall("routine", "generate", {
-   ingredients: names,
-   health: buildHealthPayload(),
-   product_groups: productGroups(),
-   products: productPcts(),
-   options: {
-    profile: buildEngineProfile()
-   }
-  });
+  res = await requestRoutine(names);
  } catch (err) {
   resultEl.innerHTML = `<div class="empty-hint">לא הצלחנו להגיע למנוע השגרה כרגע. ${gv("נסי לרענן", "נסה לרענן", "אפשר לנסות לרענן")} את הדף.<br><small>${escHtml(err && err.message || err)}</small></div>`;
   return;
@@ -2634,15 +2673,7 @@ async function renderBuildResult() {
  const wanted = requestedIngredientNames();
  let res;
  try {
-  res = await apiCall("routine", "generate", {
-   ingredients: wanted,
-   health: buildHealthPayload(),
-   product_groups: productGroups(),
-   products: productPcts(),
-   options: {
-    profile: buildEngineProfile()
-   }
-  });
+  res = await requestRoutine(wanted);
  } catch (err) {
   resultEl.innerHTML = `<div class="empty-hint">לא הצלחנו להגיע למנוע השגרה כרגע. ${gv("נסי לרענן", "נסה לרענן", "אפשר לנסות לרענן")} את הדף.<br><small>${escHtml(err && err.message || err)}</small></div>`;
   return;
@@ -2694,6 +2725,7 @@ function myProductsCardsHTML(routine, shown, exm, cal) {
   const where = [];
   let lead = null;
   if (p.sunscreen) {
+   if (isBlockedProduct(p, routine)) return "";
    const i = stepAt(cal.todayAmSteps, FIXED_STEPS.sunscreen.key);
    if (i < 0) return "";
    where.push(`בוקר · שלב ${i + 1}`);
@@ -3059,8 +3091,8 @@ function productsWith(id) {
  return scannedProducts.filter(p => !p.sunscreen && (p.ids || []).indexOf(id) !== -1).map(p => p.name);
 }
 
-function mySunscreens() {
- return scannedProducts.filter(p => p.sunscreen).map(p => p.name);
+function mySunscreens(routine) {
+ return scannedProducts.filter(p => p.sunscreen && !isBlockedProduct(p, routine)).map(p => p.name);
 }
 
 function holdNames(g) {
@@ -3069,10 +3101,10 @@ function holdNames(g) {
  return names.filter((n, k) => names.indexOf(n) === k).slice(0, 40);
 }
 
-function productPcts() {
- return scannedProducts.filter(p => !p.sunscreen && ((p.ids || []).indexOf("ing_glycolic") !== -1 || (p.ids || []).indexOf("ing_salicylic") !== -1 || (p.hold || []).length)).map(p => ({
+function productPcts(sunWithout) {
+ return scannedProducts.filter(p => ((p.ids || []).indexOf("ing_glycolic") !== -1 || (p.ids || []).indexOf("ing_salicylic") !== -1 || (p.hold || []).length)).sort((a, b) => !!a.sunscreen - !!b.sunscreen).map(p => ({
   name: p.name,
-  ids: (p.ids || []).slice(),
+  ids: (p.ids || []).filter(id => !(p.sunscreen && sunWithout && sunWithout.indexOf(id) !== -1)),
   pct: p.pct || {},
   pct_max: p.pct_max || {},
   hold: (p.hold || []).slice(0, 40)
@@ -3368,8 +3400,9 @@ function uniqueProductName(nm, ids) {
  const same = p => p.name === nm && (p.ids || []).slice().sort().join() === ids.slice().sort().join();
  if (!scannedProducts.some(p => p.name === nm) || scannedProducts.some(same)) return nm;
  let k = 2;
- while (scannedProducts.some(p => p.name === nm + " (" + k + ")")) k++;
- return nm + " (" + k + ")";
+ const base = nm.slice(0, 54).trim();
+ while (scannedProducts.some(p => p.name === base + " (" + k + ")")) k++;
+ return base + " (" + k + ")";
 }
 
 let dupChoice = {};
