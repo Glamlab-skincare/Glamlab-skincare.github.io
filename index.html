@@ -605,7 +605,7 @@ function setStreakDisplay(n) {
 function todayGreeting() {
  const h = new Date().getHours();
  const hello = h >= 5 && h < 12 ? "בוקר טוב" : h >= 12 && h < 17 ? "צהריים טובים" : h >= 17 && h < 22 ? "ערב טוב" : "לילה טוב";
- return userName ? `${hello}, ${escHtml(userName)}` : hello;
+ return userName ? `${hello} ${escHtml(userName)},` : hello;
 }
 
 function applyVoice() {
@@ -1481,16 +1481,17 @@ renderSelfCare();
 
 let currentStreak = 1;
 
-// הרצף סופר ימים בלבד. סיום שגרה לא מקדם אותו, כי הוא קובע כמה ערבים נפתחים לרכיבים חזקים
+// הרצף נקבע רק בחילופי יום, אף פעם לא באמצע יום (הוא קובע כמה ערבים נפתחים לרכיבים חזקים):
+// יום שאחריו נכנסת ושגרת הערב שלו סומנה כבוצעה: עולה ב-1. נכנסת בלי סימון: נשאר. יום שלם בלי כניסה: חוזר ל-1.
 async function initStreak() {
- let count = 1;
- let last = null;
+ let count = 1, last = null, done = null;
  try {
   const r = await window.storage.get("glamlab_streak", false);
   if (r && r.value) {
    const d = JSON.parse(r.value);
    const diff = Math.round((dateOnly(routineDay()) - dateOnly(new Date(d.lastDate))) / 864e5);
-   if (diff <= 0) count = d.count || 1, last = d.lastDate; else if (diff === 1) count = (d.count || 1) + 1; else count = 1;
+   done = d.doneDate || null;
+   if (diff <= 0) count = d.count || 1, last = d.lastDate; else if (diff === 1) count = (d.count || 1) + (done === d.lastDate ? 1 : 0); else count = 1;
   }
  } catch (e) {
   count = 1;
@@ -1498,11 +1499,25 @@ async function initStreak() {
  try {
   await window.storage.set("glamlab_streak", JSON.stringify({
    lastDate: last || routineDayKey(),
-   count: count
+   count: count,
+   doneDate: done
   }), false);
  } catch (e) {}
  currentStreak = count;
  setStreakDisplay(count);
+}
+
+// סימון ששגרת הערב בוצעה נרשם ליום השגרה. הספירה עצמה לא משתנה עד חילופי היום
+async function markEveningDone() {
+ try {
+  const r = await window.storage.get("glamlab_streak", false);
+  const d = r && r.value ? JSON.parse(r.value) : {};
+  await window.storage.set("glamlab_streak", JSON.stringify({
+   lastDate: d.lastDate || routineDayKey(),
+   count: d.count || currentStreak,
+   doneDate: routineDayKey()
+  }), false);
+ } catch (e) {}
 }
 
 initStreak();
@@ -1541,6 +1556,7 @@ function celebrateSection(period) {
  document.getElementById("celebrationText").textContent = `${label} הושלמה! העור שלך מודה לך`;
  document.getElementById("celebrationOverlay").hidden = false;
  triggerConfettiBurst();
+ if (period === "evening") markEveningDone();
 }
 
 document.getElementById("celebrationCloseBtn").addEventListener("click", () => {
@@ -2056,7 +2072,7 @@ function renderWeeklyCalendar(routine, prefix) {
  const rotNote = rotIds.length ? `<div class="split-note">לא באותו ערב, ולכן חילקנו לערבים נפרדים: ${Object.values(rotGroups).map(g => g.join(" · ")).join(" ⟷ ")}.</div>` : "";
  const strongProds = productsWithStrong(routine);
  const spNote = strongProds.length ? ` זה חל גם על ${strongProds.map(n => "<bdi>" + escHtml(n) + "</bdi>").join(", ")}, כי יש ${strongProds.length > 1 ? "בהם" : "בו"} רכיב חזק.` : "";
- const stNote = hasStrong && tier.n ? `<div class="split-note">${ICONS.flame} הרצף שלך: <b>${currentStreak} ימים</b>. רכיבים חזקים מוגבלים ל<b>${tier.text}</b>.${spNote}</div>` : "";
+ const stNote = hasStrong && tier.n ? `<div class="split-note">${ICONS.flame} הרצף שלך: <b>${currentStreak} ימים</b>. רכיבים חזקים מוגבלים ל<b>${tier.text}</b>.${spNote} ${gv("הסימון בסוף שגרת הערב הוא מה שפותח לך עוד ימים.", "הסימון בסוף שגרת הערב הוא מה שפותח לך עוד ימים.", "הסימון בסוף שגרת הערב הוא מה שפותח עוד ימים.")}</div>` : "";
  return {
   html: `<div class="week-heading">השגרה שלי היום</div><div class="week-grid">${rows}</div>` + blkNote,
   whyHTML: `<div class="layering-note">סדר השלבים מייצג את סדר המריחה הנכון (מהמרקם הקל אל הכבד)</div>` + stNote + sNote + rotNote + dupNote,
