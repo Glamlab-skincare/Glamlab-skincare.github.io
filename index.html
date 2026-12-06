@@ -217,6 +217,13 @@
         <input type="time" aria-label="שעת שגרת הערב" id="routinePmTime" class="onboarding-input" style="width:8rem;padding:.4rem .6rem;text-align:center">
       </div>
       
+      <div class="toggle-row">
+        <div style="flex:1;min-width:0">
+          <div class="toggle-label"><span class="ico" data-ico="moon"></span> יום חדש בחצות</div>
+          <div class="toggle-desc" id="midnightDesc" style="line-height:1.6"></div>
+        </div>
+        <label class="toggle-switch"><input type="checkbox" class="toggle-input" id="toggleMidnight" aria-label="יום חדש מתחיל בחצות" aria-describedby="midnightDesc"><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+      </div>
       <div class="toggle-row" id="remindRow">
         <div style="flex:1;min-width:0">
           <div class="toggle-label"><span class="ico" data-ico="bell"></span> תזכורת בשעות האלה</div>
@@ -297,7 +304,6 @@
     <div class="flex items-center gap-3">
       <div class="flex flex-col items-end gap-1">
         <div class="streak-badge" id="streakBadge"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-3px" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg> <span id="streakCount">יום ראשון ברצף</span></div>
-        <button type="button" class="streak-test-btn dev-tool" id="simulateStreakBtn" hidden>🧪 בדיקה: דמה רצף 7 ימים</button>
       </div>
       <button type="button" class="profile-icon-btn" id="openProfileBtn" aria-label="פרופיל">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8" r="3.5" stroke="currentColor" stroke-width="1.8"/><path d="M4.5 20c0-4 3.358-7 7.5-7s7.5 3 7.5 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -917,6 +923,13 @@ function localDateKey(d) {
 // היום החדש מתחיל ב-04:00. מוגדר כאן כי הטיפ, מד האנרגיה ו"רגע לעצמי" קוראים לו כבר בטעינה
 const RT_NIGHT_END = 4 * 60;
 
+// מתג בפרופיל: יום חדש מתחיל בחצות. נשמר רק בטלפון, ולא נשלח לשרת ולא לגיבוי החשבון
+let midnightDay = false;
+
+try {
+ midnightDay = localStorage.getItem("glamlab_day_midnight") === "1";
+} catch (e) {}
+
 function dayOfYear(d) {
  // לפי תאריך לוח, כדי ששעון קיץ לא יזיז את היום בין חצות לאחת
  return Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 0)) / 864e5);
@@ -978,6 +991,25 @@ async function saveRoutineTimes() {
   await window.storage.set("glamlab_routine_times", JSON.stringify(routineTimes), false);
  } catch (e) {}
 }
+
+(function() {
+ const el = document.getElementById("toggleMidnight"), d = document.getElementById("midnightDesc");
+ if (!el) return;
+ el.checked = midnightDay;
+ const text = () => {
+  d.textContent = midnightDay ? "דלוק: הרשימה, הסימונים והרצף מתחלפים בחצות. אחרי חצות תיפתח שגרת בוקר חדשה." : "כבוי: היום מתחלף ב-04:00 (או בשעת הבוקר שלך, אם היא מוקדמת יותר), כך ששגרת ערב מאוחרת נשארת של אותו ערב.";
+ };
+ text();
+ el.addEventListener("change", function() {
+  midnightDay = el.checked;
+  try {
+   localStorage.setItem("glamlab_day_midnight", midnightDay ? "1" : "0");
+  } catch (e) {}
+  text();
+  showToast(midnightDay ? "✅ יום חדש יתחיל בחצות" : "✅ יום חדש יתחיל ב-04:00");
+  if (typeof refreshRoutineTabs === "function") refreshRoutineTabs();
+ });
+})();
 
 [ "routineAmTime", "routinePmTime" ].forEach(function(id) {
  var el = document.getElementById(id);
@@ -1939,10 +1971,12 @@ function buildDaySteps(period, actives, withPatchTest, productOn, sunNames) {
 
 const STRONG_ACTIVES = [ "Retinol", "Salicylic Acid (BHA)", "ing_lactic", "ing_glycolic" ];
 
+// הימים מקוננים: כל רמה רק מוסיפה יום לקודמת, כך שמעבר בין רמות לא יוצר שני ערבים רצופים.
+// רביעי, אחריו ראשון ורביעי, אחריו ראשון, רביעי ושישי. אף שני ימים לא צמודים, גם בין שבת לראשון.
 const SOLO_TIER_DAYS = {
  1: [ 3 ],
- 2: [ 1, 4 ],
- 3: [ 0, 2, 4 ]
+ 2: [ 0, 3 ],
+ 3: [ 0, 3, 5 ]
 };
 
 function strongActiveAllowedDays(c, streak) {
@@ -2039,7 +2073,7 @@ function renderWeeklyCalendar(routine, prefix) {
    const open = routineTabDefault();
    routineTabState[prefix] = open;
    const tab = (period, label, icon, n) => `<button type="button" role="tab" class="rt-tab" id="${prefix}-rtTab-${period}" data-rt-tab="${period}" aria-controls="${prefix}-rtPane-${period}" aria-selected="${open === period}" tabindex="${open === period ? 0 : -1}">${icon}<span>${label} · ${n}</span></button>`;
-   const pane = (period, steps) => `<div class="rt-pane" role="tabpanel" id="${prefix}-rtPane-${period}" aria-labelledby="${prefix}-rtTab-${period}"${open === period ? "" : " data-off"}>${stepsHTML(steps, {
+   const pane = (period, steps) => `<div class="rt-pane" role="tabpanel" id="${prefix}-rtPane-${period}" aria-labelledby="${prefix}-rtTab-${period}"${open === period ? "" : " data-off"}>${period === "evening" ? nightNoteHTML() : ""}${stepsHTML(steps, {
     prefix: prefix,
     period: period
    })}</div>`;
@@ -2110,7 +2144,7 @@ function routineWindow() {
  };
 }
 
-// יום השגרה מתחלף ב-04:00 (או בשעת הבוקר מהפרופיל, אם היא מוקדמת יותר), לא בחצות.
+// יום השגרה מתחלף ב-04:00 (או בשעת הבוקר מהפרופיל, אם היא מוקדמת יותר), אלא אם הופעל המתג "יום חדש בחצות".
 // עד אז הרשימה, הסימונים, הכותרת והרצף שייכים לערב של אתמול. מאותה שעה: יום חדש ונקי.
 
 function rtNowMinutes() {
@@ -2119,6 +2153,7 @@ function rtNowMinutes() {
 }
 
 function rtDawn(w) {
+ if (midnightDay) return 0;
  const dawn = w.am != null ? Math.min(w.am, RT_NIGHT_END) : RT_NIGHT_END;
  return dawn < w.pm ? dawn : 0;
 }
@@ -2197,6 +2232,15 @@ function setRoutineTab(card, period, focus) {
  updateProgress(prefix, +card.dataset.am || 0, +card.dataset.pm || 0, true);
 }
 
+// עם "יום חדש בחצות": בין חצות ל-04:00 הלשונית הפתוחה היא בוקר, ובערב מופיעה אזהרה שזו שגרת הערב הבא
+function nightNoteVisible() {
+ return midnightDay && rtNowMinutes() < RT_NIGHT_END;
+}
+
+function nightNoteHTML() {
+ return `<div class="split-note" data-rt-night-note${nightNoteVisible() ? "" : " hidden"}>${ICONS.moon} זו שגרת הערב הבא. אם כבר עשית שגרה הלילה, אין צורך בעוד אחת.</div>`;
+}
+
 function refreshRoutineTabs() {
  syncRoutineDay();
  document.querySelectorAll("[data-rt]").forEach(card => {
@@ -2207,6 +2251,7 @@ function refreshRoutineTabs() {
   }
   const n = card.querySelector("[data-rt-next]");
   if (n) n.textContent = routineNextText();
+  card.querySelectorAll("[data-rt-night-note]").forEach(el => el.hidden = !nightNoteVisible());
  });
 }
 
@@ -4083,19 +4128,6 @@ document.getElementById("askB").addEventListener("keydown", e => {
 
 document.getElementById("askQ").addEventListener("keydown", e => {
  if (e.key === "Enter") runAskIngredient();
-});
-
-document.getElementById("simulateStreakBtn").addEventListener("click", async () => {
- currentStreak = 7;
- try {
-  await window.storage.set("glamlab_streak", JSON.stringify({
-   lastDate: routineDayKey(),
-   count: 7
-  }), false);
- } catch (e) {}
- setStreakDisplay(7);
- showToast("🎉 העור הסתגל - נפתחו עוד ימי שימוש ברכיבים החזקים");
- if (document.getElementById("panel-optimize").classList.contains("active")) await renderOptResult(); else if (document.getElementById("panel-build").classList.contains("active")) await renderBuildResult();
 });
 
 function applyGreeting() {
