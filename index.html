@@ -1753,9 +1753,30 @@ const SHOW_EXAMPLE_INGREDIENTS = false;
  ingredientListEl.appendChild(label);
 });
 
+// תיקון 104ב: אילו מוצרים מהמשפחה — מחליט השרת (product_families). כאן רק מציגים.
+let familyProducts = {};
+
+function setFamilyProducts(payload) {
+ familyProducts = {};
+ (payload && payload.product_families || []).forEach(x => {
+  if (x && x.name) familyProducts[x.name] = x;
+ });
+}
+
+function familyOf(p) {
+ return p && !p.sunscreen && Object.prototype.hasOwnProperty.call(familyProducts, serverName(p.name)) ? familyProducts[serverName(p.name)] : null;
+}
+
+function effIds(p) {
+ const ids = p && p.ids || [];
+ return familyOf(p) && ids.indexOf("ing_retinol") === -1 ? ids.concat("ing_retinol") : ids;
+}
+
 function itemFromServer(entry) {
  const known = byId(entry.id);
- if (known) return known;
+ if (known) return entry.id === "ing_retinol" && entry.name && entry.name !== known.he ? Object.assign({}, known, {
+  he: entry.name
+ }) : known;
  return {
   id: entry.id,
   name: entry.id,
@@ -1766,6 +1787,7 @@ function itemFromServer(entry) {
 }
 
 function routineFromServer(payload) {
+ setFamilyProducts(payload);
  return {
   morning: {
    solo: (payload.am || []).map(itemFromServer),
@@ -1827,7 +1849,7 @@ function serverName(n) {
 }
 
 function isBlockedProduct(p, routine) {
- return (p.ids || []).some(id => routine.blocked && id in routine.blocked) || !!(routine.blockedNames && serverName(p.name) in routine.blockedNames);
+ return effIds(p).some(id => routine.blocked && id in routine.blocked) || !!(routine.blockedNames && serverName(p.name) in routine.blockedNames);
 }
 
 function blockedProducts(routine) {
@@ -1838,7 +1860,7 @@ function blockedProducts(routine) {
   why: []
  } : {
   name: p.name,
-  why: (p.ids || []).filter(id => id in b).map(id => b[id])
+  why: effIds(p).filter(id => id in b).map(id => b[id])
  }).filter(x => x.text || x.why.length);
 }
 
@@ -1874,13 +1896,13 @@ function productPlan(routine) {
  const am = new Set(routine.morning.solo.map(i => i.id)), pm = new Set(routine.evening.solo.map(i => i.id));
  const plan = {};
  scannedProducts.filter(p => !p.sunscreen).forEach(p => {
-  const ids = (p.ids || []).filter(id => am.has(id) || pm.has(id));
+  const ids = effIds(p).filter(id => am.has(id) || pm.has(id));
   const pmOnly = ids.some(id => pm.has(id) && !am.has(id)), amOnly = ids.some(id => am.has(id) && !pm.has(id));
   const blocked = isBlockedProduct(p, routine);
   plan[p.name] = {
    ids: ids,
    blocked: blocked,
-   period: pmOnly ? "evening" : amOnly ? "morning" : "both"
+   period: familyOf(p) || pmOnly ? "evening" : amOnly ? "morning" : "both"
   };
  });
  return plan;
@@ -1906,7 +1928,7 @@ function productOnFn(period, idx, plan, allowed, routine) {
 
 function productsWithStrong(routine) {
  const strongIds = routine.evening.solo.filter(i => STRONG_ACTIVES.includes(i.name)).map(i => i.id);
- return scannedProducts.filter(p => !p.sunscreen && !isBlockedProduct(p, routine) && (p.ids || []).some(id => strongIds.indexOf(id) !== -1)).map(p => p.name);
+ return scannedProducts.filter(p => !p.sunscreen && !isBlockedProduct(p, routine) && effIds(p).some(id => strongIds.indexOf(id) !== -1)).map(p => p.name);
 }
 
 function buildDaySteps(period, actives, withPatchTest, productOn, sunNames) {
@@ -1941,14 +1963,15 @@ function buildDaySteps(period, actives, withPatchTest, productOn, sunNames) {
    const p = scannedProducts.find(x => x.name === n) || {
     ids: []
    };
-   const inside = actives.filter(a => (p.ids || []).indexOf(a.id) !== -1);
-   const lead = inside.find(a => a.id === p.lead) || leadOf(inside) || inside[0];
+   const inside = actives.filter(a => effIds(p).indexOf(a.id) !== -1);
+   const fam = familyOf(p);
+   const lead = fam && inside.find(a => a.id === "ing_retinol") || inside.find(a => a.id === p.lead) || leadOf(inside) || inside[0];
    const others = inside.filter(a => a !== lead).map(a => a.he);
    steps.push({
     key: "P:" + n,
     product: n,
     brand: p.brand || "",
-    lead: lead ? lead.he : n,
+    lead: fam ? fam.label : lead ? lead.he : n,
     sub: others.length ? "בתוכו גם: " + others.join(" · ") : ""
    });
   });
@@ -2857,11 +2880,11 @@ function myProductsCardsHTML(routine, shown, exm, cal) {
    if (a >= 0) where.push(`בוקר · שלב ${a + 1}`);
    if (e >= 0) where.push(`ערב · שלב ${e + 1}`);
    if (!where.length) where.push(pl.period === "evening" ? "ערב · לא היום" : pl.period === "morning" ? "בוקר · לא היום" : "לא היום");
-   lead = ing(p.lead) || pl.ids.map(ing).find(Boolean) || null;
+   lead = familyOf(p) && ing("ing_retinol") || ing(p.lead) || pl.ids.map(ing).find(Boolean) || null;
   }
   const ex = lead && exm[lead.id];
   const why = ex ? [ ex.role, whyForYou(ex.goals) ].filter(Boolean).join(" ") : "";
-  return `<div class="rec-card mp-card"><div class="mp-head"><div class="font-semibold"><bdi dir="auto">${escHtml(p.name)}</bdi>${p.brand ? ` <small style="color:var(--ink-soft);font-weight:400">· <bdi dir="auto">${escHtml(p.brand)}</bdi></small>` : ""}</div><span class="rec-badge" style="white-space:nowrap">${where.join(" · ")}</span></div>` + (p.sunscreen ? `<div class="ex-sub">קרם הגנה</div>` : lead ? `<div class="ex-sub">רכיב פעיל: ${escHtml(lead.he)}</div>` : "") + (why ? `<p class="rec-reason"><b>למה זה בשגרה שלך:</b> ${escHtml(why)}</p>` : "") + `</div>`;
+  return `<div class="rec-card mp-card"><div class="mp-head"><div class="font-semibold"><bdi dir="auto">${escHtml(p.name)}</bdi>${p.brand ? ` <small style="color:var(--ink-soft);font-weight:400">· <bdi dir="auto">${escHtml(p.brand)}</bdi></small>` : ""}</div><span class="rec-badge" style="white-space:nowrap">${where.join(" · ")}</span></div>` + (p.sunscreen ? `<div class="ex-sub">קרם הגנה</div>` : lead ? `<div class="ex-sub">רכיב פעיל: ${escHtml(familyOf(p) ? familyOf(p).label : lead.he)}</div>` : "") + (why ? `<p class="rec-reason"><b>למה זה בשגרה שלך:</b> ${escHtml(why)}</p>` : "") + `</div>`;
  }).join("");
 }
 
@@ -3209,26 +3232,30 @@ async function saveProducts() {
 }
 
 function productsWith(id) {
- return scannedProducts.filter(p => !p.sunscreen && (p.ids || []).indexOf(id) !== -1).map(p => p.name);
+ return scannedProducts.filter(p => !p.sunscreen && effIds(p).indexOf(id) !== -1).map(p => p.name);
 }
 
 function mySunscreens(routine) {
  return scannedProducts.filter(p => p.sunscreen && !isBlockedProduct(p, routine)).map(p => p.name);
 }
 
+// 104ג: התקרה של קורא התווית במנוע (LABEL_READER.MAX_ITEMS / MAX_ITEM_LEN). שולחים כל מה שהתווית החזירה.
+const HOLD_MAX_NAMES = 80, HOLD_MAX_LEN = 100;
+
 function holdNames(g) {
  // תיקון 104: שמות הרכיבים שלא נותחו נשמרים על המוצר. ההחלטה אם הם רטינואיד לא כאן — השרת מתאים אותם לטבלה שלו.
- const names = (g.known_unanalyzed || []).concat(g.not_analyzed || []).map(i => String((i && i.raw) || "").slice(0, 80)).filter(Boolean);
- return names.filter((n, k) => names.indexOf(n) === k).slice(0, 40);
+ const names = (g.known_unanalyzed || []).concat(g.not_analyzed || []).map(i => String((i && i.raw) || "").slice(0, HOLD_MAX_LEN)).filter(Boolean);
+ return names.filter((n, k) => names.indexOf(n) === k).slice(0, HOLD_MAX_NAMES);
 }
 
 function productPcts(sunWithout) {
- return scannedProducts.filter(p => ((p.ids || []).indexOf("ing_glycolic") !== -1 || (p.ids || []).indexOf("ing_salicylic") !== -1 || (p.hold || []).length)).sort((a, b) => !!a.sunscreen - !!b.sunscreen).map(p => ({
+ return scannedProducts.filter(p => ((p.ids || []).indexOf("ing_glycolic") !== -1 || (p.ids || []).indexOf("ing_salicylic") !== -1 || (p.ids || []).indexOf("ing_retinol") !== -1 || (p.hold || []).length)).sort((a, b) => !!a.sunscreen - !!b.sunscreen).map(p => ({
   name: p.name,
   ids: (p.ids || []).filter(id => !(p.sunscreen && sunWithout && sunWithout.indexOf(id) !== -1)),
   pct: p.pct || {},
   pct_max: p.pct_max || {},
-  hold: (p.hold || []).slice(0, 40)
+  hold: (p.hold || []).slice(0, HOLD_MAX_NAMES),
+  sunscreen: !!p.sunscreen
  }));
 }
 
@@ -4002,7 +4029,7 @@ function mixProdPayload(p) {
   ids: (p.ids || []).slice(0, 40),
   pct: p.pct || {},
   pct_max: p.pct_max || {},
-  hold: (p.hold || []).slice(0, 40)
+  hold: (p.hold || []).slice(0, HOLD_MAX_NAMES)
  };
 }
 
@@ -5259,7 +5286,9 @@ async function bootApp() {
   requestAnimationFrame(() => ar.classList.add("fade-in"));
   positionTabLamp(tabs.findIndex(t => t.btn.classList.contains("active")));
   const saved = await loadRoutine();
-  if (saved && saved.payload) {
+  // שגרה שנשמרה לפני 104ב, ויש מוצר עם רכיבים שלא נותחו: בונים מחדש פעם אחת במקום להציג שיבוץ ישן
+  const stale = saved && saved.payload && !saved.payload.product_families && scannedProducts.some(p => (p.hold || []).length);
+  if (saved && saved.payload && !stale) {
    await paintRoutine({
     ok: true,
     data: saved.payload
