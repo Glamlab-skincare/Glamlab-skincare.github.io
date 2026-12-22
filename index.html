@@ -3248,9 +3248,13 @@ function mySunscreens(routine) {
 // 104ג: התקרה של קורא התווית במנוע (LABEL_READER.MAX_ITEMS / MAX_ITEM_LEN). שולחים כל מה שהתווית החזירה.
 const HOLD_MAX_NAMES = 80, HOLD_MAX_LEN = 100;
 
-function holdNames(g) {
+function holdNames(g, rejected = []) {
  // תיקון 104: שמות הרכיבים שלא נותחו נשמרים על המוצר. ההחלטה אם הם רטינואיד לא כאן — השרת מתאים אותם לטבלה שלו.
- const names = (g.known_unanalyzed || []).concat(g.not_analyzed || []).map(i => String((i && i.raw) || "").slice(0, HOLD_MAX_LEN)).filter(Boolean);
+ // שגיאת כתיב ("Tretinoinn"): המנוע כבר אמר לאיזה שם מוכר היא קרובה (near_term). שולחים גם אותו, אחרת ההתאמה המדויקת מפספסת.
+ // rejected: שאלת אישור שנענתה "אף אחד מהם". היא עדיין קרובה לשם שהמנוע ציין.
+ const near = (g.known_unanalyzed || []).concat(rejected).map(i => i && i.near_term);
+ const raws = rejected.concat(g.known_unanalyzed || [], g.not_analyzed || []).map(i => i && i.raw);
+ const names = near.concat(raws).map(n => String(n || "").slice(0, HOLD_MAX_LEN)).filter(Boolean);
  return names.filter((n, k) => names.indexOf(n) === k).slice(0, HOLD_MAX_NAMES);
 }
 
@@ -3655,6 +3659,8 @@ const SCAN_BLOCK_TEXT = {
  }
 };
 
+const SCAN_SHELF_MAX = 30;
+
 const SCAN_HEALTH_REASONS = /^(PREGNANCY_RETINOID|BREASTFEEDING_RETINOID|ISOTRETINOIN_ACTIVE|PREGNANCY_GLYCOLIC_PCT|PREGNANCY_SALICYLIC_PCT|HEALTH_RETINOID_FAMILY)$/;
 
 function scanText(key) {
@@ -3677,21 +3683,25 @@ const scanCheckProfile = () => Object.assign(buildEngineProfile(), {
 
 // מחזיר את טקסטי החסימה למוצר הסרוק (ריק = לא חסום). זורק אם הבדיקה נכשלה או שהתשובה לא שלמה
 async function scanHealthBlock(rec, idName) {
- // המוצר הסרוק ראשון: המנוע בודק רק 30 מוצרים
- const shelf = [ rec ].concat(scannedProducts.filter(p => p.name !== rec.name));
+ // המנוע בודק רק 30 מוצרים, ו-productPcts ממיין קרמי הגנה לסוף: בלי התקרה, קרם הגנה סרוק היה נשאר בחוץ
+ const shelf = [ rec ].concat(scannedProducts.filter(p => p.name !== rec.name).slice(0, SCAN_SHELF_MAX - 1));
  const res = await requestRoutine(routineNames(rec.ids, true), shelf, scanCheckProfile());
  if (!res || res.ok !== true || !res.data || !Array.isArray(res.data.am) || !Array.isArray(res.data.pm)) throw new Error("ROUTINE_CHECK_FAILED");
  const name = serverName(rec.name);
  const byProduct = (res.data.blocked_products || []).filter(x => x && x.name === name && SCAN_HEALTH_REASONS.test(x.reason)).map(x => x.text);
- const ids = rec.ids, groups = {};
+ const ids = rec.ids, groups = {}, blockedIds = [];
  ((res.data.removed || {}).items || []).forEach(it => {
   if (!it || ids.indexOf(it.id) === -1 || !SCAN_HEALTH_REASONS.test(it.reason)) return;
+  blockedIds.push(it.id);
   if (byProduct.length && /_PCT$/.test(it.reason)) return;
   const fixed = SCAN_BLOCK_TEXT[it.reason];
   const key = fixed ? it.reason : it.why || it.title;
   (groups[key] = groups[key] || []).push(idName(it.id));
  });
- return Object.keys(groups).map(k => SCAN_BLOCK_TEXT[k] ? scanText(k).replace("{x}", () => groups[k].join(", ")) : k).concat(byProduct);
+ const texts = Object.keys(groups).map(k => SCAN_BLOCK_TEXT[k] ? scanText(k).replace("{x}", () => groups[k].join(", ")) : k).concat(byProduct);
+ // חסימה ברמת המוצר: לא יודעים איזה רכיב, ולכן blockedIds ריק = להסתיר את כל הודעות המטרה
+ texts.blockedIds = byProduct.length ? [] : blockedIds;
+ return texts;
 }
 
 function renderLabelResult(d) {
@@ -3701,6 +3711,7 @@ function renderLabelResult(d) {
  const choice = {};
  const row = html => `<div class="lbl-row">${html}</div>`;
  let h = `<div class="scan-card fade-in">`;
+ h += `<div id="lblBlock" aria-live="polite"></div>`;
  if (d.product_name) h += `<div class="scan-product-name">${escHtml(d.product_name)}</div>`;
  h += `<div class="scan-active-line">נקראו ${d.items.length} רכיבים מהתווית${d.truncated ? " (הרשימה קוצרה)" : ""}</div>`;
  const fb = d.goal_feedback || [], ex = d.explain || {};
@@ -3743,11 +3754,14 @@ function renderLabelResult(d) {
    let nrShown = false;
    (fbBy[id] || []).forEach(f => {
     const src = SHOW_SOURCES && f.source ? `<br><small>${srcTxt(f.source)}</small>` : "";
+    body += `<div class="lbl-goal">`;
     if (f.not_in_routine && f.not_in_routine.reason !== "PENDING_SOURCE") {
      nrShown = true;
      body += `<div class="conflict-alert-box">⚠️ ${escHtml(f.text)}<span class="${SCAN_HEALTH_REASONS.test(f.not_in_routine.reason) ? "lbl-nr-health" : ""}"><br><b>אבל בשגרה שלך:</b> ${escHtml(f.not_in_routine.title)}${f.not_in_routine.why ? `<br>${escHtml(f.not_in_routine.why)}` : ""}</span>${src}</div>`;
     } else body += f.kind === "caution" ? `<div class="conflict-alert-box">⚠️ ${escHtml(f.text)}${src}</div>` : `<div class="lbl-fit">✅ ${escHtml(f.text)}${src}</div>`;
+    body += `</div>`;
    });
+   if (nrShown) body += `<div class="lbl-nr-hold" style="display:none">${nrLine(fbBy[id].find(f => f.not_in_routine && f.not_in_routine.reason !== "PENDING_SOURCE").not_in_routine)}</div>`;
    if (b.vitc) body += `<div class="text-xs mt-1"><bdi>${escHtml(b.vitc.name)}</bdi> · עד ${escHtml(b.vitc.max_pct)}% ויטמין C טהור מהנגזרת (מקסימום, לא בפועל) · מסיסה ב${escHtml(b.vitc.solubility_he)}<br>${escHtml(b.vitc.note)}${SHOW_SOURCES ? `<br>${srcTxt(b.vitc.source)}` : ""}</div>`;
    if (b.nr && !nrShown) body += nrLine(b.nr);
    const pc = (d.percents || {})[id];
@@ -3768,7 +3782,7 @@ function renderLabelResult(d) {
   h += `<div class="lbl-sec">${x.status === "block" ? `<div class="conflict-alert-box">⛔ ${escHtml(x.text)}</div>` : `<div class="conflict-alert-box">⚠️ ${escHtml(x.text)}</div>`}</div>`;
  });
  const gp = d.glycolic_preg && d.glycolic_preg.text ? d.glycolic_preg : null;
- if (gp) h += `<div class="lbl-sec">${gp.status === "ok" ? `<div class="lbl-row">✅ ${escHtml(gp.text)}</div>` : `<div class="conflict-alert-box">${gp.status === "block" ? "⛔" : "⚠️"} ${escHtml(gp.text)}</div>`}</div>`;
+ if (gp) h += `<div class="lbl-sec${gp.status === "ok" ? " lbl-pct-ok" : ""}">${gp.status === "ok" ? `<div class="lbl-row">✅ ${escHtml(gp.text)}</div>` : `<div class="conflict-alert-box">${gp.status === "block" ? "⛔" : "⚠️"} ${escHtml(gp.text)}</div>`}</div>`;
  if (g.attention.length || d.product_notes.length || fbCaution.length) {
   h += `<div class="lbl-sec"><h4>⚠️ שווה לשים לב</h4>`;
   fbCaution.forEach(f => {
@@ -3827,7 +3841,7 @@ function renderLabelResult(d) {
   if (off) excluded.add(id); else excluded.delete(id);
   if (rowEl) rowEl.classList.toggle("lbl-off", off);
   b.textContent = off ? "הוצא מהשגרה · החזירי" : "לא נכון?";
-  refreshAdd();
+  refreshAdd().then(revealBlock);
  }));
  el.querySelectorAll(".lbl-choice[data-k]").forEach(b => b.addEventListener("click", () => {
   const k = b.dataset.k;
@@ -3836,7 +3850,7 @@ function renderLabelResult(d) {
    he: b.dataset.he
   } : null;
   el.querySelectorAll(`.lbl-choice[data-k="${k}"]`).forEach(x => x.classList.toggle("on", x === b));
-  refreshAdd();
+  refreshAdd().then(revealBlock);
  }));
  function buildScan() {
   const add = [];
@@ -3874,7 +3888,7 @@ function renderLabelResult(d) {
    ids: ids,
    pct: pickPct(d.percents),
    pct_max: pickPct(d.percents_max),
-   hold: holdNames(g),
+   hold: holdNames(g, confirm.filter((i, k) => choice[k] === null)),
    sunscreen: isSun
   };
   return {
@@ -3888,9 +3902,17 @@ function renderLabelResult(d) {
   };
  }
 
- const btn = document.getElementById("addLabelToRoutineBtn"), box = document.getElementById("lblHealth");
+ const btn = document.getElementById("addLabelToRoutineBtn"), box = document.getElementById("lblHealth"), blockBox = document.getElementById("lblBlock");
  const nameEl = document.getElementById("lblProductName"), nameLabel = el.querySelector('label[for="lblProductName"]'), pending = document.getElementById("lblPending");
- let checkSeq = 0;
+ let checkSeq = 0, seenBlock = "";
+ // גוללים לתיבה רק כשהחסימה חדשה או השתנתה, ולא בכל נגיעה ברכיב אחר
+ const revealBlock = () => {
+  const now = blockBox.textContent;
+  if (now && now !== seenBlock) blockBox.scrollIntoView({
+   block: "nearest"
+  });
+  seenBlock = now;
+ };
  // לא hidden: עיצוב הכפתור (display:inline-flex) גובר עליו. מוצר חסום: גם בלי שדה השם
  const showAdd = on => {
   [ btn, nameEl, nameLabel ].forEach(x => {
@@ -3898,7 +3920,25 @@ function renderLabelResult(d) {
   });
   // כשתיבת החסימה מוצגת, שורת "לא ייכנס" הישנה אומרת את אותו דבר, ולכן מוסתרת
   el.querySelectorAll(".lbl-nr-health").forEach(x => {
-   x.style.display = on ? "" : "none";
+   if (!x.closest(".lbl-goal")) x.style.display = on ? "" : "none";
+  });
+ };
+ // הודעת מטרה ("סימנת...") לא מוצגת על רכיב חסום. ids ריק = כל הרכיבים. רכיב שהוצא ב"לא נכון?" מוסתר כשיש מצב בריאותי
+ const showGoals = (hide, ids) => {
+  const marked = healthMarked();
+  el.querySelectorAll(".lbl-goal").forEach(x => {
+   const row = x.closest(".lbl-ing"), out = marked && row.classList.contains("lbl-off");
+   // ids מוגדר = המוצר חסום: גם ה-✅ של שאר הרכיבים מוסתר, אזהרות נשארות
+   const off = out || hide && (!ids || !ids.length || ids.indexOf(row.dataset.ing) !== -1 || !!x.querySelector(".lbl-fit"));
+   x.style.display = off ? "none" : "";
+   // האזהרה "לא ייכנס לשגרה שלך" ישבה בתוך הודעת המטרה: כשההודעה מוסתרת, האזהרה עצמה נשארת
+   row.querySelectorAll(".lbl-nr-hold").forEach(n => {
+    n.style.display = off && !out ? "" : "none";
+   });
+  });
+  // "✅ הריכוז מתאים בהריון" לא מוצג על מוצר חסום, או לפני שהבדיקה אישרה
+  el.querySelectorAll(".lbl-pct-ok").forEach(x => {
+   x.style.display = hide ? "none" : "";
   });
  };
  // מחזיר true רק אם מותר להוסיף. כשל סגור: בדיקה שנכשלה משאירה את הכפתור מושבת
@@ -3906,12 +3946,18 @@ function renderLabelResult(d) {
   const seq = ++checkSeq;
   const answered = Object.keys(choice).length === confirm.length;
   showAdd(true);
+  // כשל סגור: עם מצב בריאותי, אין הודעות מטרה עד שהבדיקה אישרה
+  showGoals(healthMarked());
   box.innerHTML = "";
+  blockBox.innerHTML = "";
   btn.disabled = !answered;
   if (pending) pending.style.display = answered ? "none" : "";
   if (!healthMarked()) return answered;
   const scan = buildScan();
-  if (scan.empty && !scan.rec.hold.length) return answered;
+  if (scan.empty && !scan.rec.hold.length) {
+   showGoals(false);
+   return answered;
+  }
   btn.disabled = true;
   if (answered) box.innerHTML = `<p class="text-xs mt-2" style="color:var(--ink-soft);text-align:center">${escHtml(scanText("checking"))}</p>`;
   let texts;
@@ -3920,27 +3966,33 @@ function renderLabelResult(d) {
   } catch (err) {
    if (seq !== checkSeq || !answered) return false;
    box.innerHTML = `<p class="text-xs mt-2" style="color:var(--ink-soft);text-align:center">${escHtml(scanText("failed"))} <button type="button" class="lbl-wrong" id="lblRetry">${escHtml(scanText("retry"))}</button></p>`;
-   box.querySelector("#lblRetry").addEventListener("click", refreshAdd);
+   box.querySelector("#lblRetry").addEventListener("click", () => refreshAdd().then(revealBlock));
    return false;
   }
   if (seq !== checkSeq) return false;
   box.innerHTML = "";
   if (!texts.length) {
+   showGoals(false);
    btn.disabled = !answered;
    return answered;
   }
   showAdd(false);
   if (pending) pending.style.display = "none";
-  box.innerHTML = `<div class="conflict-alert-box mt-3" role="note"><b>${escHtml(scanText("title"))}</b>${texts.map(t => `<br>${escHtml(t)}`).join("")}</div>`;
+  showGoals(true, texts.blockedIds);
+  blockBox.innerHTML = `<div class="conflict-alert-box mt-3 mb-3" role="note"><b>${escHtml(scanText("title"))}</b>${texts.map(t => `<br>${escHtml(t)}`).join("")}</div>`;
   return false;
  }
  recheckScan = () => {
   if (btn.isConnected) refreshAdd();
  };
- refreshAdd();
+ refreshAdd().then(() => {
+  seenBlock = blockBox.textContent;
+ });
 
  btn.addEventListener("click", async () => {
-  if (!await refreshAdd() || !btn.isConnected) return;
+  const allowed = await refreshAdd();
+  revealBlock();
+  if (!allowed || !btn.isConnected) return;
   const scan = buildScan();
   if (scan.empty) {
    showToast("במוצר הזה לא נמצאו רכיבים פעילים שהמערכת מנתחת");
