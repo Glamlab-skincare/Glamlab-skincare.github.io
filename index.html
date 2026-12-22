@@ -2597,30 +2597,30 @@ function splitServerNotes(payload) {
 
 // קרם הגנה לא "מחזיק" חומצה בשגרה. אם כל שאר המוצרים עם החומצה נחסמו, שואלים את המנוע שוב
 // בלי החומצה ברשומת קרם ההגנה, כדי שהמנוע עצמו יבנה את הערבים בלעדיה
-async function requestRoutine(ingredients) {
+async function requestRoutine(ingredients, shelf = scannedProducts, profile = buildEngineProfile()) {
  const ask = products => apiCall("routine", "generate", {
   ingredients: ingredients,
   health: buildHealthPayload(),
-  product_groups: productGroups(),
+  product_groups: productGroups(shelf),
   products: products,
   options: {
-   profile: buildEngineProfile()
+   profile: profile
   }
  });
- const first = await ask(productPcts());
+ const first = await ask(productPcts(undefined, shelf));
  if (!first || first.ok !== true || !first.data) return first;
- const acids = orphanAcids(first.data);
+ const acids = orphanAcids(first.data, shelf);
  if (!acids.length) return first;
- const second = await ask(productPcts(acids));
+ const second = await ask(productPcts(acids, shelf));
  if (!second || second.ok !== true || !second.data) return second;
  keepSunscreenResults(first.data, second.data, acids);
  return second;
 }
 
-function orphanAcids(payload) {
+function orphanAcids(payload, shelf = scannedProducts) {
  const bn = blockedNamesFromServer(payload), inRoutine = (payload.am || []).concat(payload.pm || []).map(e => e.id);
  return [ "ing_glycolic", "ing_salicylic" ].filter(id => {
-  const ps = scannedProducts.filter(p => (p.ids || []).indexOf(id) !== -1), use = ps.filter(p => !p.sunscreen);
+  const ps = shelf.filter(p => (p.ids || []).indexOf(id) !== -1), use = ps.filter(p => !p.sunscreen);
   return inRoutine.indexOf(id) !== -1 && use.length > 0 && use.length < ps.length && use.every(p => serverName(p.name) in bn);
  });
 }
@@ -2633,14 +2633,20 @@ function keepSunscreenResults(first, second, acids) {
  if (second.removed) second.removed.items = (second.removed.items || []).filter(it => !(it && acids.indexOf(it.id) !== -1 && /^PREGNANCY_(GLYCOLIC|SALICYLIC)_PCT$/.test(it.reason)));
 }
 
-async function renderOptResult() {
+// רשימת הרכיבים לבקשת שגרה. מקום אחד: גם השגרה וגם בדיקת מסך הסריקה (D26)
+function routineNames(extraIds, combined) {
  const names = Array.from(document.querySelectorAll(".ing-input:checked")).map(el => el.value);
- if (isCombinedMode()) requestedIngredientNames().forEach(n => {
+ if (combined) requestedIngredientNames().forEach(n => {
   if (names.indexOf(n) === -1) names.push(n);
  });
- scannedItems.forEach(x => {
-  if (names.indexOf(x.id) === -1) names.push(x.id);
+ scannedItems.map(x => x.id).concat(extraIds || []).forEach(id => {
+  if (names.indexOf(id) === -1) names.push(id);
  });
+ return names;
+}
+
+async function renderOptResult() {
+ const names = routineNames([], isCombinedMode());
  const resultEl = document.getElementById("routineResult");
  if (!names.length) {
   resultEl.innerHTML = `<div class="empty-hint">עוד לא הוספת מוצרים. ${gv("צלמי", "צלם", "אפשר לצלם")} את רשימת הרכיבים של מוצר, ואחרי האישור הוא ייכנס לכאן.</div>`;
@@ -3248,8 +3254,8 @@ function holdNames(g) {
  return names.filter((n, k) => names.indexOf(n) === k).slice(0, HOLD_MAX_NAMES);
 }
 
-function productPcts(sunWithout) {
- return scannedProducts.filter(p => ((p.ids || []).indexOf("ing_glycolic") !== -1 || (p.ids || []).indexOf("ing_salicylic") !== -1 || (p.ids || []).indexOf("ing_retinol") !== -1 || (p.hold || []).length)).sort((a, b) => !!a.sunscreen - !!b.sunscreen).map(p => ({
+function productPcts(sunWithout, shelf = scannedProducts) {
+ return shelf.filter(p => ((p.ids || []).indexOf("ing_glycolic") !== -1 || (p.ids || []).indexOf("ing_salicylic") !== -1 || (p.ids || []).indexOf("ing_retinol") !== -1 || (p.hold || []).length)).sort((a, b) => !!a.sunscreen - !!b.sunscreen).map(p => ({
   name: p.name,
   ids: (p.ids || []).filter(id => !(p.sunscreen && sunWithout && sunWithout.indexOf(id) !== -1)),
   pct: p.pct || {},
@@ -3259,8 +3265,8 @@ function productPcts(sunWithout) {
  }));
 }
 
-function productGroups() {
- return scannedProducts.filter(p => !p.sunscreen && (p.ids || []).length > 1).map(p => ({
+function productGroups(shelf = scannedProducts) {
+ return shelf.filter(p => !p.sunscreen && (p.ids || []).length > 1).map(p => ({
   name: p.name,
   ids: p.ids.slice()
  }));
@@ -3372,6 +3378,9 @@ function labelErrorText(err) {
 }
 
 let lastLabelFile = null, labelScanBusy = false;
+
+// D26: המצב הבריאותי השתנה כשתוצאת סריקה על המסך — בודקים אותה שוב
+let recheckScan = () => {};
 
 async function runLabelScan(file) {
  lastLabelFile = file;
@@ -3546,10 +3555,11 @@ function autoProductName(lead, isSun) {
 
 function uniqueProductName(nm, ids) {
  const same = p => p.name === nm && (p.ids || []).slice().sort().join() === ids.slice().sort().join();
- if (!scannedProducts.some(p => p.name === nm) || scannedProducts.some(same)) return nm;
+ const taken = n => scannedProducts.some(p => serverName(p.name) === serverName(n)); // המנוע חוסם מוצר לפי השם הזה
+ if (!taken(nm) || scannedProducts.some(same)) return nm;
  let k = 2;
  const base = nm.slice(0, 54).trim();
- while (scannedProducts.some(p => p.name === base + " (" + k + ")")) k++;
+ while (taken(base + " (" + k + ")")) k++;
  return base + " (" + k + ")";
 }
 
@@ -3621,6 +3631,67 @@ function dupDayOk(p, idx) {
  const group = sameLeadProducts(lead);
  if (group.length < 2) return true;
  return idx % group.length === group.findIndex(x => x.name === p.name);
+}
+
+// D26: מוצר שבניית השגרה הייתה חוסמת בגלל מצב בריאותי מסומן נחסם כבר במסך הסריקה.
+// ההחלטה של המנוע בלבד: אותה בקשת שגרה, עם המוצר הסרוק, בלי לשמור כלום.
+const sameForAll = t => ({
+ f: t,
+ m: t,
+ n: t
+});
+
+const SCAN_BLOCK_TEXT = {
+ title: sameForAll("את המוצר הזה לא נוסיף לשגרה כרגע"),
+ PREGNANCY_RETINOID: sameForAll("יש בו {x}, וההמלצה הרפואית המקובלת היא להימנע מרטינואידים בהריון."),
+ BREASTFEEDING_RETINOID: sameForAll("יש בו {x}. יש דעות שונות לגביו בהנקה, ובחרנו להיזהר. כדאי להתייעץ עם רופא/ה."),
+ ISOTRETINOIN_ACTIVE: sameForAll("יש בו {x}. ברואקוטן לא משלבים רכיבים פעילים."),
+ checking: sameForAll("בודקים התאמה..."),
+ failed: sameForAll("לא הצלחנו לבדוק,"),
+ retry: {
+  f: "נסי שוב",
+  m: "נסה שוב",
+  n: "אפשר לנסות שוב"
+ }
+};
+
+const SCAN_HEALTH_REASONS = /^(PREGNANCY_RETINOID|BREASTFEEDING_RETINOID|ISOTRETINOIN_ACTIVE|PREGNANCY_GLYCOLIC_PCT|PREGNANCY_SALICYLIC_PCT|HEALTH_RETINOID_FAMILY)$/;
+
+function scanText(key) {
+ const t = SCAN_BLOCK_TEXT[key];
+ return gv(t.f, t.m, t.n);
+}
+
+function healthMarked() {
+ const h = buildHealthPayload();
+ return h.pregnant || h.breastfeeding || h.isotretinoin;
+}
+
+// בלי סוג עור ורגישות: רגישות מוציאה חומצה לפני בדיקת האחוז, ואז סיבת ההריון לא נאמרת
+const scanCheckProfile = () => Object.assign(buildEngineProfile(), {
+ skin_type: "unspecified",
+ has_redness: false,
+ has_stinging: false,
+ is_allergy: false
+});
+
+// מחזיר את טקסטי החסימה למוצר הסרוק (ריק = לא חסום). זורק אם הבדיקה נכשלה או שהתשובה לא שלמה
+async function scanHealthBlock(rec, idName) {
+ // המוצר הסרוק ראשון: המנוע בודק רק 30 מוצרים
+ const shelf = [ rec ].concat(scannedProducts.filter(p => p.name !== rec.name));
+ const res = await requestRoutine(routineNames(rec.ids, true), shelf, scanCheckProfile());
+ if (!res || res.ok !== true || !res.data || !Array.isArray(res.data.am) || !Array.isArray(res.data.pm)) throw new Error("ROUTINE_CHECK_FAILED");
+ const name = serverName(rec.name);
+ const byProduct = (res.data.blocked_products || []).filter(x => x && x.name === name && SCAN_HEALTH_REASONS.test(x.reason)).map(x => x.text);
+ const ids = rec.ids, groups = {};
+ ((res.data.removed || {}).items || []).forEach(it => {
+  if (!it || ids.indexOf(it.id) === -1 || !SCAN_HEALTH_REASONS.test(it.reason)) return;
+  if (byProduct.length && /_PCT$/.test(it.reason)) return;
+  const fixed = SCAN_BLOCK_TEXT[it.reason];
+  const key = fixed ? it.reason : it.why || it.title;
+  (groups[key] = groups[key] || []).push(idName(it.id));
+ });
+ return Object.keys(groups).map(k => SCAN_BLOCK_TEXT[k] ? scanText(k).replace("{x}", () => groups[k].join(", ")) : k).concat(byProduct);
 }
 
 function renderLabelResult(d) {
@@ -3742,6 +3813,7 @@ function renderLabelResult(d) {
  }))), (g.sun_filters || []).length > 0))}" placeholder="למשל: קרם ההגנה שלי">` + (d.brand ? `<p class="text-xs mt-1" style="color:var(--ink-soft)">מותג: <bdi>${escHtml(d.brand)}</bdi></p>` : "") + (d._from === "image" && !d.product_name && !d.front_used && lastLabelFile ? `<p class="text-xs mt-1"><button type="button" class="lbl-wrong" id="lblAddFront">📸 רוצה שנזהה את שם המוצר? ${gv("צלמי את החזית", "צלם את החזית", "אפשר לצלם את החזית")}</button></p>` : "");
  h += `<button type="button" class="btn-primary btn-shimmer mt-3" id="addLabelToRoutineBtn"${confirm.length ? " disabled" : ""}>➕ הוספה לשגרה השבועית שלי</button>`;
  if (confirm.length) h += `<p class="text-xs mt-2" id="lblPending" style="color:var(--ink-soft);text-align:center">ענִי קודם על ${confirm.length === 1 ? "השאלה" : "כל השאלות"} למעלה</p>`;
+ h += `<div id="lblHealth" aria-live="polite"></div>`;
  h += `</div>`;
  el.innerHTML = h;
  const af = document.getElementById("lblAddFront");
@@ -3755,6 +3827,7 @@ function renderLabelResult(d) {
   if (off) excluded.add(id); else excluded.delete(id);
   if (rowEl) rowEl.classList.toggle("lbl-off", off);
   b.textContent = off ? "הוצא מהשגרה · החזירי" : "לא נכון?";
+  refreshAdd();
  }));
  el.querySelectorAll(".lbl-choice[data-k]").forEach(b => b.addEventListener("click", () => {
   const k = b.dataset.k;
@@ -3763,12 +3836,9 @@ function renderLabelResult(d) {
    he: b.dataset.he
   } : null;
   el.querySelectorAll(`.lbl-choice[data-k="${k}"]`).forEach(x => x.classList.toggle("on", x === b));
-  const done = Object.keys(choice).length === confirm.length;
-  document.getElementById("addLabelToRoutineBtn").disabled = !done;
-  const p = document.getElementById("lblPending");
-  if (p) p.style.display = done ? "none" : "";
+  refreshAdd();
  }));
- document.getElementById("addLabelToRoutineBtn").addEventListener("click", async () => {
+ function buildScan() {
   const add = [];
   g.recognized.filter(i => !excluded.has(i.ingredient_id)).map(i => ({
    id: i.ingredient_id,
@@ -3777,10 +3847,6 @@ function renderLabelResult(d) {
    if (!add.some(x => x.id === a.id)) add.push(a);
   });
   const isSun = (g.sun_filters || []).length > 0;
-  if (!add.length && !isSun) {
-   showToast("במוצר הזה לא נמצאו רכיבים פעילים שהמערכת מנתחת");
-   return;
-  }
   const posOf = id => {
    const it = g.recognized.find(i => i.ingredient_id === id);
    return it ? it.position : null;
@@ -3791,7 +3857,7 @@ function renderLabelResult(d) {
    position: posOf(a.id)
   })));
   const ids = add.map(a => a.id);
-  const nm = uniqueProductName((document.getElementById("lblProductName").value || "").trim().slice(0, 60) || autoProductName(lead, isSun), ids);
+  const nm = uniqueProductName((nameEl.value || "").trim().slice(0, 60) || autoProductName(lead, isSun), ids);
   const pickPct = o => {
    const r = {};
    Object.keys(o || {}).forEach(k => {
@@ -3811,6 +3877,71 @@ function renderLabelResult(d) {
    hold: holdNames(g),
    sunscreen: isSun
   };
+  return {
+   add: add,
+   empty: !add.length && !isSun,
+   isSun: isSun,
+   lead: lead,
+   nm: nm,
+   ids: ids,
+   rec: prodRec
+  };
+ }
+
+ const btn = document.getElementById("addLabelToRoutineBtn"), box = document.getElementById("lblHealth");
+ const nameEl = document.getElementById("lblProductName"), nameLabel = el.querySelector('label[for="lblProductName"]'), pending = document.getElementById("lblPending");
+ let checkSeq = 0;
+ // לא hidden: עיצוב הכפתור (display:inline-flex) גובר עליו. מוצר חסום: גם בלי שדה השם
+ const showAdd = on => [ btn, nameEl, nameLabel ].forEach(x => {
+  if (x) x.style.display = on ? x.tagName === "INPUT" || x.tagName === "BUTTON" ? "" : "block" : "none";
+ });
+ // מחזיר true רק אם מותר להוסיף. כשל סגור: בדיקה שנכשלה משאירה את הכפתור מושבת
+ async function refreshAdd() {
+  const seq = ++checkSeq;
+  const answered = Object.keys(choice).length === confirm.length;
+  showAdd(true);
+  box.innerHTML = "";
+  btn.disabled = !answered;
+  if (pending) pending.style.display = answered ? "none" : "";
+  if (!healthMarked()) return answered;
+  const scan = buildScan();
+  if (scan.empty && !scan.rec.hold.length) return answered;
+  btn.disabled = true;
+  if (answered) box.innerHTML = `<p class="text-xs mt-2" style="color:var(--ink-soft);text-align:center">${escHtml(scanText("checking"))}</p>`;
+  let texts;
+  try {
+   texts = await scanHealthBlock(scan.rec, id => (scan.add.find(a => a.id === id) || {}).he || id);
+  } catch (err) {
+   if (seq !== checkSeq || !answered) return false;
+   box.innerHTML = `<p class="text-xs mt-2" style="color:var(--ink-soft);text-align:center">${escHtml(scanText("failed"))} <button type="button" class="lbl-wrong" id="lblRetry">${escHtml(scanText("retry"))}</button></p>`;
+   box.querySelector("#lblRetry").addEventListener("click", refreshAdd);
+   return false;
+  }
+  if (seq !== checkSeq) return false;
+  box.innerHTML = "";
+  if (!texts.length) {
+   btn.disabled = !answered;
+   return answered;
+  }
+  showAdd(false);
+  if (pending) pending.style.display = "none";
+  box.innerHTML = `<div class="conflict-alert-box mt-3" role="note"><b>${escHtml(scanText("title"))}</b>${texts.map(t => `<br>${escHtml(t)}`).join("")}</div>`;
+  return false;
+ }
+ recheckScan = () => {
+  if (btn.isConnected) refreshAdd();
+ };
+ refreshAdd();
+
+ btn.addEventListener("click", async () => {
+  if (!await refreshAdd() || !btn.isConnected) return;
+  const scan = buildScan();
+  if (scan.empty) {
+   showToast("במוצר הזה לא נמצאו רכיבים פעילים שהמערכת מנתחת");
+   return;
+  }
+  const {add: add, isSun: isSun, lead: lead, nm: nm, ids: ids, rec: prodRec} = scan;
+  btn.disabled = true;
   lastLabelFile = null;
   if (!isSun && lead) {
    const others = sameLeadProducts(lead.id).filter(p => p.name !== nm).map(p => p.name);
@@ -3819,6 +3950,7 @@ function renderLabelResult(d) {
     if (ans && ans.keep) {
      if (ans.keep !== nm) {
       showToast("✓ נשארנו עם " + ans.keep + " — המוצר החדש לא נוסף");
+      refreshAdd();
       return;
      }
      scannedProducts = scannedProducts.filter(p => !(others.indexOf(p.name) !== -1));
@@ -3843,6 +3975,7 @@ function renderLabelResult(d) {
   await renderOptResult();
   showToast("✅ הרכיבים נוספו — הלוח מעודכן");
   openPatchTest();
+  recheckScan();
  });
 }
 
@@ -4282,6 +4415,7 @@ document.getElementById("profileLogoutBtn").addEventListener("click", async () =
   const ns = document.getElementById("navSubtitle");
   if (ns) ns.textContent = "SMART SKINCARE";
  }
+ recheckScan();
  document.getElementById("recommendationResult").innerHTML = '<div class="empty-hint">השגרה תופיע לאחר מילוי השאלון</div>';
  document.getElementById("buildHealthNotes").innerHTML = "";
  document.getElementById("onbNameInput").value = "";
@@ -4669,6 +4803,7 @@ function exitScreen(overlayId, animate) {
 async function finishOnboarding() {
  applyGreeting();
  await saveHealth();
+ recheckScan();
  await saveProfile({
   name: userName,
   gender: selectedGender,
@@ -5270,13 +5405,13 @@ async function bootApp() {
  await loadProducts();
  await loadDupChoice();
  renderScannedList();
- await restoreLastScan();
  exitScreen("splashOverlay", true);
  await wait(450);
  const profile = await loadProfile();
  if (profile && profile.completed) {
   applyProfile(profile);
   await ensureConsent();
+  await restoreLastScan();
   await applyCombinedMode();
   exitScreen("authOverlay", false);
   exitScreen("onboardingOverlay", false);
@@ -5298,6 +5433,7 @@ async function bootApp() {
   await renderBuildResult();
   return;
  }
+ await restoreLastScan();
  document.getElementById("authOverlay").style.display = "flex";
 }
 
