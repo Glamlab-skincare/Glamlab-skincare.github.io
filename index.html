@@ -3730,7 +3730,7 @@ function renderLabelResult(d) {
  });
  const rank = id => fbBy[id] ? 0 : ex[id] && ex[id].role ? 1 : 2;
  ids.sort((a, b) => rank(a) - rank(b));
- const nrLine = nr => nr.reason === "PENDING_SOURCE" ? `<div class="text-xs mt-1" style="color:var(--ink-soft)">ℹ️ ${escHtml(nr.title)}</div>` : `<div class="text-xs mt-1">⚠️ לא ייכנס לשגרה שלך: ${escHtml(nr.title)}</div>`;
+ const nrLine = nr => nr.reason === "PENDING_SOURCE" ? `<div class="text-xs mt-1" style="color:var(--ink-soft)">ℹ️ ${escHtml(nr.title)}</div>` : `<div class="text-xs mt-1${SCAN_HEALTH_REASONS.test(nr.reason) ? " lbl-nr-health" : ""}">⚠️ לא ייכנס לשגרה שלך: ${escHtml(nr.title)}</div>`;
  if (ids.length || fbGap.length) {
   h += `<div class="lbl-sec"><h4>🧴 מה יש במוצר, ומה זה אומר לגבייך</h4>` + (d.routine_fit_unknown ? `<p class="text-xs" style="color:var(--ink-soft)">⚠️ לא הצלחנו לבדוק כרגע אילו מהרכיבים ייכנסו לשגרה שלך — השגרה עצמה תראה את זה.</p>` : "");
   const isMain = id => HERO_ACTIVES.indexOf(id) !== -1 || !!fbBy[id] || !!(byId[id].nr && byId[id].nr.reason !== "PENDING_SOURCE");
@@ -3745,7 +3745,7 @@ function renderLabelResult(d) {
     const src = SHOW_SOURCES && f.source ? `<br><small>${srcTxt(f.source)}</small>` : "";
     if (f.not_in_routine && f.not_in_routine.reason !== "PENDING_SOURCE") {
      nrShown = true;
-     body += `<div class="conflict-alert-box">⚠️ ${escHtml(f.text)}<br><b>אבל בשגרה שלך:</b> ${escHtml(f.not_in_routine.title)}${f.not_in_routine.why ? `<br>${escHtml(f.not_in_routine.why)}` : ""}${src}</div>`;
+     body += `<div class="conflict-alert-box">⚠️ ${escHtml(f.text)}<span class="${SCAN_HEALTH_REASONS.test(f.not_in_routine.reason) ? "lbl-nr-health" : ""}"><br><b>אבל בשגרה שלך:</b> ${escHtml(f.not_in_routine.title)}${f.not_in_routine.why ? `<br>${escHtml(f.not_in_routine.why)}` : ""}</span>${src}</div>`;
     } else body += f.kind === "caution" ? `<div class="conflict-alert-box">⚠️ ${escHtml(f.text)}${src}</div>` : `<div class="lbl-fit">✅ ${escHtml(f.text)}${src}</div>`;
    });
    if (b.vitc) body += `<div class="text-xs mt-1"><bdi>${escHtml(b.vitc.name)}</bdi> · עד ${escHtml(b.vitc.max_pct)}% ויטמין C טהור מהנגזרת (מקסימום, לא בפועל) · מסיסה ב${escHtml(b.vitc.solubility_he)}<br>${escHtml(b.vitc.note)}${SHOW_SOURCES ? `<br>${srcTxt(b.vitc.source)}` : ""}</div>`;
@@ -3892,9 +3892,15 @@ function renderLabelResult(d) {
  const nameEl = document.getElementById("lblProductName"), nameLabel = el.querySelector('label[for="lblProductName"]'), pending = document.getElementById("lblPending");
  let checkSeq = 0;
  // לא hidden: עיצוב הכפתור (display:inline-flex) גובר עליו. מוצר חסום: גם בלי שדה השם
- const showAdd = on => [ btn, nameEl, nameLabel ].forEach(x => {
-  if (x) x.style.display = on ? x.tagName === "INPUT" || x.tagName === "BUTTON" ? "" : "block" : "none";
- });
+ const showAdd = on => {
+  [ btn, nameEl, nameLabel ].forEach(x => {
+   if (x) x.style.display = on ? x.tagName === "INPUT" || x.tagName === "BUTTON" ? "" : "block" : "none";
+  });
+  // כשתיבת החסימה מוצגת, שורת "לא ייכנס" הישנה אומרת את אותו דבר, ולכן מוסתרת
+  el.querySelectorAll(".lbl-nr-health").forEach(x => {
+   x.style.display = on ? "" : "none";
+  });
+ };
  // מחזיר true רק אם מותר להוסיף. כשל סגור: בדיקה שנכשלה משאירה את הכפתור מושבת
  async function refreshAdd() {
   const seq = ++checkSeq;
